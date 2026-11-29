@@ -213,9 +213,32 @@ app.post("/api/audit", async (req, res) => {
       console.warn("⚠️ GEO Citation Probe error:", probeErr.message);
     }
 
+    console.log(`⚡ [4/5] Executing Autonomous AI Auto-Code & Full Page HTML Patcher for "${effectiveKeyword}"...`);
+    let autoFix = null;
+    try {
+      autoFix = await runAutonomousAgentLoop(
+        {
+          url: content.url || url,
+          targetKeyword: effectiveKeyword,
+          report,
+          scores: {
+            seo: report.seo?.score ?? 50,
+            aeo: report.aeo?.score ?? 50,
+            geo: report.geo?.score ?? 50,
+          },
+          rawHtml: content.rawHtml || "",
+        },
+        effectiveKeyword,
+        content.url || url,
+        content.rawHtml || ""
+      );
+    } catch (autoFixErr) {
+      console.warn("⚠️ Automated coding loop warning:", autoFixErr.message);
+    }
+
     let docId = Date.now().toString();
     try {
-      console.log(`💾 [4/4] Saving report to MongoDB...`);
+      console.log(`💾 [5/5] Saving report to MongoDB...`);
       const doc = await Audit.create({
         url: content.url || url,
         targetKeyword: effectiveKeyword,
@@ -242,6 +265,7 @@ app.post("/api/audit", async (req, res) => {
       technical,
       multiPage,
       geoProbe,
+      autoFix,
       createdAt: new Date(),
     };
     auditMemoryCache.set(String(docId), auditRecord);
@@ -263,6 +287,7 @@ app.post("/api/audit", async (req, res) => {
       technical,
       multiPage,
       geoProbe,
+      autoFix,
     });
   } catch (e) {
     console.error("Audit Route Error:", e.message);
@@ -291,9 +316,10 @@ app.post("/api/agent/auto-fix", async (req, res) => {
 
     const targetUrl = url || targetAudit.url || "https://example.com";
     const targetKw = keyword || targetAudit.targetKeyword || "solution";
+    const targetRawHtml = req.body.rawHtml || targetAudit.rawHtml || "";
 
     console.log(`🤖 [Agent Loop] Initiating autonomous optimization loop for ${targetUrl} [${targetKw}]...`);
-    const result = await runAutonomousAgentLoop(targetAudit, targetKw, targetUrl);
+    const result = await runAutonomousAgentLoop(targetAudit, targetKw, targetUrl, targetRawHtml);
     console.log(`🎯 [Agent Loop] Completed ${result.totalLoops} loop iterations. Final score: ${result.finalScores.overall}/100.`);
 
     res.json(result);

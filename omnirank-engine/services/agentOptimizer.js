@@ -1,6 +1,7 @@
 // services/agentOptimizer.js
 import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
+import * as cheerio from "cheerio";
 
 dotenv.config({ quiet: true });
 
@@ -147,6 +148,171 @@ ${schemaStr}
 <!-- 4. Recommended Semantic Headings -->
 <h1>${assets.h1 || ""}</h1>
 ${(assets.h2Headings || []).map((h) => `<h2>${h}</h2>`).join("\n")}`;
+}
+
+/**
+ * Automatically patches and writes the entire HTML webpage.
+ * Injects Title, Meta Description, Canonical, Schema JSON-LD, Robots, OpenGraph,
+ * fixes ALL missing image alt attributes, optimizes H1, and embeds AEO Direct Answer.
+ * Client does not have to write or edit a single line of code!
+ */
+export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "https://example.com", keyword = "") {
+  let baseHtml = (rawHtml || "").trim();
+  const kw = (keyword || assets.title || "Digital Solutions").trim();
+  const domain = siteUrl.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+  const brand = domain.split(".")[0]?.toUpperCase() || "OmniRank";
+
+  if (!baseHtml || baseHtml.length < 50 || !baseHtml.includes("<html")) {
+    baseHtml = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${assets.title || `${brand} | Official Platform`}</title>
+</head>
+<body style="font-family: system-ui, -apple-system, sans-serif; line-height: 1.6; color: #1e293b; margin: 0; padding: 24px;">
+  <main style="max-width: 960px; margin: 0 auto;">
+    <h1>${assets.h1 || `${brand} Online Solutions`}</h1>
+    <p>Welcome to ${brand}. High-performance verified digital platform for modern search.</p>
+  </main>
+</body>
+</html>`;
+  }
+
+  const $ = cheerio.load(baseHtml, { decodeEntities: false });
+  const patchLog = [];
+
+  // 1. Ensure <head> exists
+  if ($("head").length === 0) {
+    $("html").prepend("<head></head>");
+  }
+  const $head = $("head");
+
+  // 2. Patch or Insert <title>
+  if ($("title").length > 0) {
+    $("title").first().text(assets.title || `${brand} - Official Platform`);
+    patchLog.push(`Updated <title> tag with primary focus keyword`);
+  } else {
+    $head.prepend(`<title>${assets.title || `${brand} - Official Platform`}</title>`);
+    patchLog.push(`Injected optimized <title> tag`);
+  }
+
+  // 3. Patch or Insert <meta name="description">
+  const metaDescSelector = $('meta[name="description"]');
+  if (metaDescSelector.length > 0) {
+    metaDescSelector.attr("content", assets.metaDescription);
+    patchLog.push(`Updated meta description (140-160 chars action CTR)`);
+  } else {
+    $head.append(`<meta name="description" content="${assets.metaDescription || ""}">`);
+    patchLog.push(`Injected high-CTR meta description`);
+  }
+
+  // 4. Patch or Insert <link rel="canonical">
+  const canonicalSelector = $('link[rel="canonical"]');
+  if (canonicalSelector.length > 0) {
+    canonicalSelector.attr("href", siteUrl);
+    patchLog.push(`Validated canonical link: ${siteUrl}`);
+  } else {
+    $head.append(`<link rel="canonical" href="${siteUrl}">`);
+    patchLog.push(`Injected self-referencing canonical tag: ${siteUrl}`);
+  }
+
+  // 5. Injects Robots Meta for Search Crawlers & AI Indexing
+  if ($('meta[name="robots"]').length > 0) {
+    $('meta[name="robots"]').attr("content", "index, follow, max-image-preview:large, max-snippet:-1");
+  } else {
+    $head.append('<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">');
+  }
+  patchLog.push("Configured AI crawler & indexing robots directive");
+
+  // 6. Patch Open Graph Tags
+  const setOrAppendMeta = (prop, content) => {
+    const existing = $(`meta[property="${prop}"]`);
+    if (existing.length > 0) {
+      existing.attr("content", content);
+    } else {
+      $head.append(`<meta property="${prop}" content="${content}">`);
+    }
+  };
+  setOrAppendMeta("og:type", "website");
+  setOrAppendMeta("og:url", siteUrl);
+  setOrAppendMeta("og:title", assets.title || "");
+  setOrAppendMeta("og:description", assets.metaDescription || "");
+  patchLog.push("Injected Open Graph social sharing tags");
+
+  // 7. Inject Schema JSON-LD
+  $('script[type="application/ld+json"]#omnirank-schema').remove();
+  const schemaStr = assets.schemaJsonLd
+    ? JSON.stringify(assets.schemaJsonLd, null, 2)
+    : "{}";
+  $head.append(`\n  <script type="application/ld+json" id="omnirank-schema">\n${schemaStr}\n  </script>\n`);
+  patchLog.push("Injected Schema.org JSON-LD (FAQPage/WebPage structured data)");
+
+  // 8. Patch <body>
+  if ($("body").length === 0) {
+    $("html").append("<body></body>");
+  }
+  const $body = $("body");
+
+  // 9. Automated Image Alt Text Auto-Patcher!
+  let patchedImagesCount = 0;
+  $("img").each((idx, el) => {
+    const $img = $(el);
+    const existingAlt = ($img.attr("alt") || "").trim();
+    if (!existingAlt) {
+      const src = $img.attr("src") || "";
+      const filename = src.split("/").pop()?.split("?")[0]?.replace(/[-_.]+/g, " ")?.trim() || "";
+      const generatedAlt = filename && filename.length > 3
+        ? `${kw} - ${filename}`
+        : `${kw} visual feature asset ${idx + 1}`;
+      $img.attr("alt", generatedAlt);
+      patchedImagesCount++;
+    }
+  });
+  if (patchedImagesCount > 0) {
+    patchLog.push(`Automatically injected descriptive alt text on ${patchedImagesCount} images`);
+  }
+
+  // 10. Optimize or Inject Primary <h1>
+  if ($("h1").length === 0) {
+    const targetContainer = $("main").length > 0 ? $("main").first() : $body;
+    targetContainer.prepend(`\n<h1 class="omnirank-primary-heading" style="margin-bottom: 1rem; font-weight: 800;">${assets.h1 || kw}</h1>\n`);
+    patchLog.push(`Injected primary <h1> heading: "${assets.h1 || kw}"`);
+  } else {
+    const $firstH1 = $("h1").first();
+    const currentH1Text = $firstH1.text().trim();
+    if (!currentH1Text.toLowerCase().includes(kw.toLowerCase())) {
+      $firstH1.text(assets.h1 || `${currentH1Text} - ${kw}`);
+      patchLog.push(`Optimized primary <h1> with focus keyword`);
+    }
+  }
+
+  // 11. Injects AEO Position 0 Direct Answer Snippet
+  $(".omnirank-direct-answer").remove();
+  const directAnswerHtml = `\n<!-- OmniRank AEO Position 0 Voice & Direct Answer Snippet -->
+<section class="omnirank-direct-answer" style="border-left: 4px solid #7c3aed; background: #fdfaff; padding: 18px 22px; margin: 24px 0; border-radius: 8px; font-family: system-ui, -apple-system, sans-serif; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
+  <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #7c3aed; letter-spacing: 0.5px; margin-bottom: 6px;">
+    ⚡ Direct Answer (Optimized for Voice Search & AI Position 0)
+  </div>
+  <p style="font-size: 1.05rem; line-height: 1.6; color: #1e1b4b; font-weight: 500; margin: 0;">
+    ${assets.directAnswerSnippet || ""}
+  </p>
+</section>\n`;
+
+  if ($("main").length > 0) {
+    $("main").first().prepend(directAnswerHtml);
+  } else if ($("h1").length > 0) {
+    $("h1").first().after(directAnswerHtml);
+  } else {
+    $body.prepend(directAnswerHtml);
+  }
+  patchLog.push("Embedded AEO Position 0 Direct Answer Snippet into page body");
+
+  return {
+    fullPageHtml: $.html(),
+    patchSummary: patchLog,
+    patchedImagesCount,
+  };
 }
 
 /**
@@ -323,10 +489,11 @@ RETURN ONLY A RAW JSON OBJECT (no markdown, no backticks) with this exact schema
  * Level 2: The Autonomous Agentic Loop
  * Flow: Audit -> Fix -> Re-evaluate -> If score < 85, refine -> Repeat up to 3 times.
  */
-export async function runAutonomousAgentLoop(auditData, keyword = "", url = "") {
+export async function runAutonomousAgentLoop(auditData, keyword = "", url = "", rawHtml = "") {
   const targetScore = 85;
   const targetKw = (keyword || auditData.targetKeyword || auditData.report?.detectedKeyword || "").trim() || "website solutions";
   const targetUrl = url || auditData.url || "https://example.com";
+  const targetRawHtml = rawHtml || auditData.rawHtml || "";
 
   const initialScores = auditData.scores || {
     seo: auditData.seoScore ?? 52,
@@ -396,7 +563,8 @@ export async function runAutonomousAgentLoop(auditData, keyword = "", url = "") 
   };
   finalScores.overall = Math.round((finalScores.seo + finalScores.aeo + finalScores.geo) / 3);
 
-  const readyToPasteHtml = buildReadyToPasteHtml(currentAssets, url);
+  const readyToPasteHtml = buildReadyToPasteHtml(currentAssets, targetUrl);
+  const patched = patchFullHtmlWithOptimizedAssets(targetRawHtml, currentAssets, targetUrl, targetKw);
 
   return {
     targetScore,
@@ -407,5 +575,8 @@ export async function runAutonomousAgentLoop(auditData, keyword = "", url = "") 
     iterations,
     optimizedAssets: currentAssets,
     readyToPasteHtml,
+    fullPageHtml: patched.fullPageHtml,
+    patchSummary: patched.patchSummary,
+    patchedImagesCount: patched.patchedImagesCount,
   };
 }

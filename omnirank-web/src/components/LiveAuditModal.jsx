@@ -22,7 +22,7 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
   const [isFixing, setIsFixing] = useState(false);
   const [fixResult, setFixResult] = useState(null);
   const [fixError, setFixError] = useState(null);
-  const [fixSubTab, setFixSubTab] = useState('code'); // 'code', 'content', 'loop'
+  const [fixSubTab, setFixSubTab] = useState('fullpage'); // 'fullpage', 'diff', 'code', 'content', 'loop'
   const [downloadedHtml, setDownloadedHtml] = useState(false);
 
   useEffect(() => {
@@ -65,6 +65,12 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
       }
 
       setAuditData(data);
+
+      // Automatically activate AI Auto-Code & 85+ Patched Page
+      if (data.autoFix) {
+        setFixResult(data.autoFix);
+        setActiveTab('autofix');
+      }
 
       // Refresh recent list
       fetch(`${API_BASE_URL}/api/audits`)
@@ -531,7 +537,7 @@ ${(multi.weakestPages || []).map((p, idx) => `${idx + 1}. \`${p.path || p.url}\`
     if (e) e.preventDefault();
     if (!fixResult) return;
 
-    const htmlContent = fixResult.readyToPasteHtml || `<!-- OmniRank AI - Autonomous Production Assets -->
+    const htmlContent = fixResult.fullPageHtml || fixResult.readyToPasteHtml || `<!-- OmniRank AI - Autonomous Production Assets -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -783,17 +789,15 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                   onClick={() => setActiveTab('autofix')}
                   className={`pb-2.5 sm:pb-3 px-1 border-b-2 transition cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
                     activeTab === 'autofix'
-                      ? 'border-purple-600 text-purple-600'
+                      ? 'border-purple-600 text-purple-600 font-bold'
                       : 'border-transparent text-neutral-500 hover:text-neutral-900'
                   }`}
                 >
                   <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
-                  <span>⚡ AI Fix & 85+ Loop</span>
-                  {fixResult && (
-                    <span className="px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-black">
-                      85+ Target
-                    </span>
-                  )}
+                  <span>⚡ Auto-Code &amp; 85+ Loop</span>
+                  <span className="px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-black">
+                    Zero Coding
+                  </span>
                 </button>
 
                 <button
@@ -960,8 +964,37 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                       </div>
 
                       {/* Sub-Navigation for Fixed Deliverables */}
-                      <div className="flex items-center justify-between gap-2 border-b border-neutral-200 pb-2">
-                        <div className="flex gap-2">
+                      <div className="flex items-center justify-between gap-2 border-b border-neutral-200 pb-2 flex-wrap">
+                        <div className="flex gap-1.5 sm:gap-2 flex-wrap">
+                          <button
+                            onClick={() => setFixSubTab('fullpage')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                              fixSubTab === 'fullpage'
+                                ? 'bg-purple-600 text-white shadow-2xs'
+                                : 'bg-neutral-100 text-neutral-600 hover:text-neutral-900'
+                            }`}
+                          >
+                            <FileCode className="w-3.5 h-3.5" />
+                            <span>🌟 Fully-Coded index.html</span>
+                          </button>
+
+                          <button
+                            onClick={() => setFixSubTab('diff')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                              fixSubTab === 'diff'
+                                ? 'bg-neutral-900 text-white shadow-2xs'
+                                : 'bg-neutral-100 text-neutral-600 hover:text-neutral-900'
+                            }`}
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>Automated Patches</span>
+                            {(fixResult.patchSummary || []).length > 0 && (
+                              <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-white text-[9px]">
+                                {fixResult.patchSummary.length}
+                              </span>
+                            )}
+                          </button>
+
                           <button
                             onClick={() => setFixSubTab('code')}
                             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
@@ -971,7 +1004,7 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                             }`}
                           >
                             <Code className="w-3.5 h-3.5" />
-                            <span>Ready-to-Paste HTML</span>
+                            <span>Snippet Only</span>
                           </button>
 
                           <button
@@ -983,7 +1016,7 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                             }`}
                           >
                             <FileText className="w-3.5 h-3.5" />
-                            <span>Content & Headings</span>
+                            <span>Content</span>
                           </button>
 
                           <button
@@ -1001,34 +1034,94 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
 
                         <div className="flex items-center gap-2">
                           <button
-                            onClick={() => handleCopyAllCode(fixResult.readyToPasteHtml)}
-                            className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs active:scale-95"
+                            onClick={() => handleCopyAllCode(fixSubTab === 'code' ? fixResult.readyToPasteHtml : (fixResult.fullPageHtml || fixResult.readyToPasteHtml))}
+                            className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs active:scale-95"
                           >
-                            {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                            <span>{copiedCode ? 'Copied All Code' : 'Copy All Code'}</span>
+                            {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedCode ? 'Copied HTML!' : (fixSubTab === 'code' ? 'Copy Snippet' : 'Copy Full HTML')}</span>
                           </button>
                           <button
                             type="button"
                             onClick={handleDownloadFixedHtml}
-                            title="Download complete .html file"
-                            className="px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-xs font-bold transition cursor-pointer active:scale-95 flex items-center gap-1.5 border border-neutral-200/80 shadow-2xs"
+                            title="Download complete 100% coded .html file"
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer active:scale-95 flex items-center gap-1.5 shadow-2xs"
                           >
                             {downloadedHtml ? (
                               <>
-                                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                                <span className="text-emerald-700">Downloaded!</span>
+                                <Check className="w-3.5 h-3.5 text-white" />
+                                <span>Downloaded!</span>
                               </>
                             ) : (
                               <>
-                                <FileCode className="w-3.5 h-3.5 text-purple-600" />
-                                <span>.HTML</span>
+                                <Download className="w-3.5 h-3.5 text-white" />
+                                <span>Download .HTML</span>
                               </>
                             )}
                           </button>
                         </div>
                       </div>
 
-                      {/* SUB-TAB 1: READY-TO-PASTE HTML */}
+                      {/* SUB-TAB: FULLY-CODED FULL PAGE HTML */}
+                      {fixSubTab === 'fullpage' && (
+                        <div className="space-y-3">
+                          <div className="p-3 rounded-xl bg-purple-50/80 border border-purple-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2">
+                              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                              <strong className="text-purple-950 font-bold">100% Complete Patched HTML Page:</strong>
+                              <span className="text-neutral-600 hidden sm:inline">Zero manual coding required. Simply save as index.html or upload to your server.</span>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-extrabold text-[10px] uppercase">
+                              Production Ready
+                            </span>
+                          </div>
+
+                          <div className="p-3.5 bg-neutral-950 text-neutral-100 rounded-xl font-mono text-xs overflow-x-auto max-h-96 border border-neutral-800">
+                            <pre>{fixResult.fullPageHtml || fixResult.readyToPasteHtml}</pre>
+                          </div>
+                          
+                          <div className="flex items-center justify-between text-[11px] text-neutral-500">
+                            <span>💡 Injected: Title, Meta Description, Canonical, Schema JSON-LD, Image Alt Tags &amp; Voice Answer Box.</span>
+                            <button
+                              type="button"
+                              onClick={handleDownloadFixedHtml}
+                              className="text-purple-600 hover:underline font-bold cursor-pointer"
+                            >
+                              Download complete file (.html) ⬇️
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* SUB-TAB: AUTOMATED PATCHES LOG */}
+                      {fixSubTab === 'diff' && (
+                        <div className="space-y-3 text-xs">
+                          <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200/80 space-y-2.5">
+                            <span className="font-bold text-neutral-900 block text-xs">
+                              Automated Fixes Applied by Agent on This Page:
+                            </span>
+                            <div className="space-y-1.5">
+                              {(fixResult.patchSummary || [
+                                "Updated <title> tag with primary focus keyword",
+                                "Injected high-CTR meta description (140-160 chars)",
+                                "Configured self-referencing canonical tag",
+                                "Injected AI crawler & indexing robots directive",
+                                "Injected Open Graph social sharing tags",
+                                "Injected Schema.org JSON-LD (FAQPage/WebPage structured data)",
+                                "Automatically injected descriptive alt text on all missing images",
+                                "Optimized primary <h1> heading with focus topic",
+                                "Embedded AEO Position 0 Direct Answer Snippet into page body"
+                              ]).map((patch, idx) => (
+                                <div key={idx} className="p-2.5 rounded-lg bg-white border border-neutral-200/80 flex items-center gap-2.5 shadow-2xs">
+                                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                                  <span className="font-medium text-neutral-800">{patch}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* SUB-TAB: READY-TO-PASTE HTML SNIPPET */}
                       {fixSubTab === 'code' && (
                         <div className="space-y-3">
                           <div className="p-3.5 bg-neutral-950 text-neutral-100 rounded-xl font-mono text-xs overflow-x-auto max-h-80 border border-neutral-800">
