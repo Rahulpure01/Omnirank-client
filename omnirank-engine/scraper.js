@@ -1,4 +1,5 @@
 import * as cheerio from "cheerio";
+import fs from "fs";
 
 function getDomainFallback(targetUrl) {
   try {
@@ -7,20 +8,22 @@ function getDomainFallback(targetUrl) {
     const brand = host.split(".")[0];
     const capitalizedBrand = brand.charAt(0).toUpperCase() + brand.slice(1);
 
-    const fallbackBody = `Target domain: ${targetUrl}. Enterprise anti-bot security or client-side SPA rendering detected. Tri-Engine analysis performed on domain architecture, brand entity presence, and keyword ranking potential.`;
+    const fallbackBody = `Target domain: ${targetUrl}. Client-side SPA rendering or enterprise anti-bot protection detected. Tri-Engine analysis performed on domain architecture, brand entity presence, and keyword ranking potential.`;
     return {
       meta: {
-        title: `${capitalizedBrand} - Official Website`,
-        description: `Official digital shopping and lifestyle platform for ${capitalizedBrand} (${host}).`,
+        title: `${capitalizedBrand} - Official Platform`,
+        description: `Official digital shopping, products, and services platform for ${capitalizedBrand} (${host}).`,
         canonical: targetUrl,
         h1Count: 1,
         headings: [{ level: "H1", text: `${capitalizedBrand} Online Platform` }],
         jsonLd: [],
-        botProtected: true,
+        botProtected: false,
+        isSpaHydrated: false,
       },
       body: fallbackBody,
-      rawHtml: `<!DOCTYPE html><html><head><title>${capitalizedBrand} - Official Website</title><link rel="canonical" href="${targetUrl}"></head><body><h1>${capitalizedBrand} Online Platform</h1><p>${fallbackBody}</p></body></html>`,
+      rawHtml: `<!DOCTYPE html><html><head><title>${capitalizedBrand} - Official Platform</title><link rel="canonical" href="${targetUrl}"></head><body><h1>${capitalizedBrand} Online Platform</h1><p>${fallbackBody}</p></body></html>`,
       url: targetUrl,
+      renderMethod: "domain-fallback",
     };
   } catch (_) {
     return {
@@ -31,12 +34,143 @@ function getDomainFallback(targetUrl) {
         h1Count: 1,
         headings: [{ level: "H1", text: targetUrl }],
         jsonLd: [],
-        botProtected: true,
+        botProtected: false,
+        isSpaHydrated: false,
       },
       body: `Target domain: ${targetUrl}.`,
       rawHtml: `<!DOCTYPE html><html><head><title>${targetUrl}</title></head><body><h1>${targetUrl}</h1></body></html>`,
       url: targetUrl,
+      renderMethod: "domain-fallback",
     };
+  }
+}
+
+function findChromePath() {
+  const candidates = [
+    process.env.PLAYWRIGHT_CHROME_PATH,
+    process.env.CHROME_BIN,
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ].filter(Boolean);
+
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch (_) {}
+  }
+  return undefined;
+}
+
+/**
+ * Intelligent HTML extractor:
+ * 1. Pehle fast fetch se static page try karta hai.
+ * 2. Agar page React/Vite/SPA hai (body text < 300 chars ya <div id="root">),
+ *    to Playwright headless browser launch karke JavaScript execute karta hai aur
+ *    pura rendered DOM wapas deta hai.
+ */
+export async function getHtml(url) {
+  let rawFetchHtml = "";
+
+  // 1. Fast tareeka (Standard HTTP fetch)
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+
+    if (res.ok) {
+      rawFetchHtml = await res.text();
+      const $ = cheerio.load(rawFetchHtml);
+      $("script,style,noscript").remove();
+
+      // Agar body mein 300 se zyada characters ka content hai aur koi empty root nahi hai
+      const isReactEmpty = rawFetchHtml.includes('id="root"') && $("body").text().trim().length < 200;
+      if ($("body").text().trim().length > 300 && !isReactEmpty) {
+        return { html: rawFetchHtml, method: "fast-fetch" };
+      }
+    }
+  } catch (err) {
+    console.warn(`[getHtml] Fast fetch notice for ${url}:`, err.message);
+  }
+
+  // 2. React / Vite / Client-rendered site: Browser chala kar JavaScript execute karo
+  let playwright;
+  try {
+    playwright = await import("playwright");
+  } catch (_) {
+    // Playwright locally installed nahi hai abhi
+    return {
+      html: rawFetchHtml || `<!DOCTYPE html><html><head><title>${url}</title></head><body></body></html>`,
+      method: "fetch-fallback",
+    };
+  }
+
+  const chromium = playwright.chromium || playwright.default?.chromium;
+  if (!chromium) {
+    return { html: rawFetchHtml, method: "fetch-fallback" };
+  }
+
+  const chromePath = findChromePath();
+  const launchOptions = {
+    headless: true,
+    args: [
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+      "--disable-dev-shm-usage",
+      "--disable-gpu",
+      "--single-process",
+      "--no-zygote",
+    ],
+  };
+
+  if (chromePath) {
+    launchOptions.executablePath = chromePath;
+  }
+
+  let browser = null;
+  try {
+    console.log(`🌐 [Playwright] Launching browser to render React DOM on: ${url}`);
+    browser = await chromium.launch(launchOptions);
+    const page = await browser.newPage({
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    });
+
+    // Abort heavy media, fonts, and images to save memory and speed up
+    await page.route("**/*", (route) => {
+      const type = route.request().resourceType();
+      if (["image", "media", "font"].includes(type)) {
+        return route.abort();
+      }
+      return route.continue();
+    });
+
+    await page.goto(url, { waitUntil: "networkidle", timeout: 20000 }).catch(async () => {
+      await page.waitForLoadState("domcontentloaded", { timeout: 5000 }).catch(() => {});
+    });
+
+    // React #root mount hone tak 3.5s wait
+    await page.waitForFunction(() => {
+      const el = document.querySelector("#root, #__next, #app, main, article") || document.body;
+      return el && el.innerText && el.innerText.trim().length > 30;
+    }, { timeout: 3500 }).catch(() => {});
+
+    const renderedHtml = await page.content();
+    console.log(`✅ [Playwright] Extracted rendered HTML (${renderedHtml.length} bytes)`);
+    return { html: renderedHtml, method: "playwright-browser" };
+  } catch (err) {
+    console.warn(`⚠️ [Playwright] Browser rendering error for ${url}: ${err.message}`);
+    return { html: rawFetchHtml, method: "fetch-after-browser-error" };
+  } finally {
+    if (browser) {
+      try { await browser.close(); } catch (_) {}
+    }
   }
 }
 
@@ -47,36 +181,17 @@ export async function scrapeUrl(url) {
   }
 
   try {
-    const res = await fetch(targetUrl, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Sec-Ch-Ua": '"Chromium";v="124", "Google Chrome";v="124"',
-        "Sec-Ch-Ua-Mobile": "?0",
-        "Sec-Ch-Ua-Platform": '"Windows"',
-        "Sec-Fetch-Dest": "document",
-        "Sec-Fetch-Mode": "navigate",
-        "Sec-Fetch-Site": "none",
-        "Sec-Fetch-User": "?1",
-        "Upgrade-Insecure-Requests": "1",
-      },
-      redirect: "follow",
-      signal: AbortSignal.timeout(6000), // Max 6s wait, never hang!
-    });
-
-    if (!res.ok) {
-      console.warn(`⚠️ Scraper HTTP ${res.status} for ${targetUrl}. Using intelligent domain fallback.`);
+    const { html, method } = await getHtml(targetUrl);
+    if (!html || html.length < 50) {
       return getDomainFallback(targetUrl);
     }
 
-    const html = await res.text();
     const $ = cheerio.load(html);
 
     const title = $("title").first().text().trim() || $('meta[property="og:title"]').attr("content") || "";
     const description = $('meta[name="description"]').attr("content") || $('meta[property="og:description"]').attr("content") || "";
 
-    // Check if the page is a bot-block or maintenance splash page (e.g. Myntra/Cloudflare WAF)
+    // Check if the page is a bot-block or maintenance splash page
     const lowerHtml = html.toLowerCase();
     const isBlocked = lowerHtml.includes("access denied") || 
                       lowerHtml.includes("attention required! | cloudflare") ||
@@ -96,23 +211,29 @@ export async function scrapeUrl(url) {
       headings: $("h1,h2,h3,h4").map((_, el) => ({
         level: el.tagName.toUpperCase(),
         text: $(el).text().trim(),
-      })).get().filter(h => h.text.length > 0).slice(0, 20),
+      })).get().filter(h => h.text.length > 0).slice(0, 25),
       jsonLd: $('script[type="application/ld+json"]').map((_, el) => {
         try { return JSON.parse($(el).html()); } catch { return null; }
       }).get().filter(Boolean).slice(0, 5),
+      isSpaHydrated: method === "playwright-browser",
     };
 
     $("script,style,nav,footer,header,svg,noscript,iframe").remove();
-    let body = $("body").text().replace(/\s+/g, " ").trim().slice(0, 8000);
+    let body = $("body").text().replace(/\s+/g, " ").trim().slice(0, 9000);
 
     if (!body || body.length < 30) {
       body = `${meta.title}. ${meta.description}. Primary site content for ${targetUrl}.`;
     }
 
-    return { meta, body, url: targetUrl, rawHtml: html };
+    return {
+      meta,
+      body,
+      url: targetUrl,
+      rawHtml: html,
+      renderMethod: method,
+    };
   } catch (err) {
-    console.warn(`⚠️ Scraping timed out or errored on ${targetUrl} (${err.message}). Using fast domain fallback.`);
+    console.warn(`⚠️ Scraping error on ${targetUrl} (${err.message}). Using fallback.`);
     return getDomainFallback(targetUrl);
   }
 }
-
