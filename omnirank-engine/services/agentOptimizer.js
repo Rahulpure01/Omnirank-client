@@ -475,8 +475,11 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
   const patchLog = [];
 
   let origin = "";
+  let protocol = "https:";
   try {
-    origin = new URL(siteUrl).origin;
+    const parsedUrl = new URL(siteUrl);
+    origin = parsedUrl.origin;
+    protocol = parsedUrl.protocol || "https:";
   } catch (_) {}
 
   // 1. Ensure <head> exists
@@ -485,7 +488,7 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
   }
   const $head = $("head");
 
-  // 1.5 Stabilize pre-rendered SPA DOM & resolve relative assets so downloaded .html works in any browser
+  // 1.5 Stabilize pre-rendered SPA DOM & resolve relative/protocol-relative (//) & lazy-loaded assets
   if (origin) {
     $("base").remove();
     const charsetMeta = $head.find("meta[charset]");
@@ -498,10 +501,34 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
     const toAbsoluteUrl = (val) => {
       if (!val || typeof val !== "string") return val;
       const trimmed = val.trim();
-      if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+      if (!trimmed) return val;
+      if (trimmed.startsWith("//")) {
+        return `${protocol}${trimmed}`;
+      }
+      if (trimmed.startsWith("/")) {
         return `${origin}${trimmed}`;
       }
-      return val;
+      if (/^(https?:|data:|blob:|mailto:|tel:|javascript:|#)/i.test(trimmed)) {
+        return val;
+      }
+      try {
+        return new URL(trimmed, `${origin}/`).href;
+      } catch (_) {
+        return val;
+      }
+    };
+
+    const normalizeSrcset = (srcset) => {
+      if (!srcset || typeof srcset !== "string") return srcset;
+      return srcset
+        .split(",")
+        .map((entry) => {
+          const parts = entry.trim().split(/\s+/);
+          if (!parts[0]) return entry;
+          parts[0] = toAbsoluteUrl(parts[0]);
+          return parts.join(" ");
+        })
+        .join(", ");
     };
 
     $("link[href]").each((_, el) => {
@@ -514,14 +541,54 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
       }
     });
 
-    $("img[src], source[src], video[src], audio[src]").each((_, el) => {
+    $("script[src]").each((_, el) => {
       const $el = $(el);
       const src = $el.attr("src");
       const absSrc = toAbsoluteUrl(src);
       if (absSrc !== src) $el.attr("src", absSrc);
     });
 
-    patchLog.push(`Resolved relative CSS/image paths and injected <base href="${origin}/"> for standalone browser compatibility`);
+    $("img, source, video, audio").each((_, el) => {
+      const $el = $(el);
+      for (const attr of ["src", "data-src", "data-lazy-src", "data-original", "poster", "data-bg", "data-background"]) {
+        const val = $el.attr(attr);
+        if (val) {
+          const abs = toAbsoluteUrl(val);
+          if (abs !== val) $el.attr(attr, abs);
+        }
+      }
+      for (const sAttr of ["srcset", "data-srcset"]) {
+        const sVal = $el.attr(sAttr);
+        if (sVal) {
+          $el.attr(sAttr, normalizeSrcset(sVal));
+        }
+      }
+
+      if (el.tagName === "img") {
+        const curSrc = ($el.attr("src") || "").trim();
+        const lazySrc = ($el.attr("data-src") || $el.attr("data-lazy-src") || $el.attr("data-original") || "").trim();
+        const isPlaceholder = !curSrc || curSrc.startsWith("data:image/svg") || curSrc.startsWith("data:image/gif");
+        if (isPlaceholder && lazySrc) {
+          $el.attr("src", toAbsoluteUrl(lazySrc));
+        }
+        if ($el.attr("width") === "0" && $el.attr("height") === "0") {
+          $el.removeAttr("width").removeAttr("height");
+        }
+      }
+    });
+
+    $("[style*='url(']").each((_, el) => {
+      const $el = $(el);
+      const style = $el.attr("style");
+      if (style) {
+        const fixedStyle = style.replace(/url\((['"]?)([^)'"]+)\1\)/gi, (_, q, u) => {
+          return `url(${q}${toAbsoluteUrl(u)}${q})`;
+        });
+        $el.attr("style", fixedStyle);
+      }
+    });
+
+    patchLog.push(`Resolved relative, protocol-relative (//) & lazy-loaded images/CSS and injected <base href="${origin}/">`);
   }
 
   // If Playwright already rendered a React/Next/Vue SPA into #root/#__next/#app,
