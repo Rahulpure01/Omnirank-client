@@ -40,6 +40,19 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
     };
   }, [isOpen]);
 
+  const parseJsonSafe = async (res, fallbackMsg) => {
+    const rawText = await res.text();
+    try {
+      return rawText ? JSON.parse(rawText) : {};
+    } catch {
+      throw new Error(
+        res.status === 413
+          ? 'Website HTML size is too large for payload. Retrying with compact data...'
+          : `${fallbackMsg} (HTTP ${res.status})`
+      );
+    }
+  };
+
   const handleRunAudit = async (e) => {
     if (e) e.preventDefault();
     if (!url.trim()) return;
@@ -59,7 +72,7 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
         })
       });
 
-      const data = await res.json();
+      const data = await parseJsonSafe(res, 'Audit server returned unexpected response');
       if (!res.ok) {
         throw new Error(data.error || 'Audit request failed.');
       }
@@ -92,6 +105,15 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
     setActiveTab('autofix');
 
     try {
+      // Send compact metadata only (avoid re-uploading 400KB+ autoFix.fullPageHtml; server reads rawHtml from cache)
+      const compactAuditData = {
+        id: auditData.id,
+        url: url.trim() || auditData.url,
+        targetKeyword: auditData.report?.detectedKeyword || auditData.targetKeyword,
+        scores: auditData.scores,
+        report: auditData.report,
+      };
+
       const res = await fetch(`${API_BASE_URL}/api/agent/auto-fix`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -99,11 +121,11 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
           auditId: auditData.id,
           url: url.trim() || auditData.url,
           keyword: auditData.report?.detectedKeyword || auditData.targetKeyword,
-          auditData,
+          auditData: compactAuditData,
         }),
       });
 
-      const data = await res.json();
+      const data = await parseJsonSafe(res, 'Auto-fix server returned unexpected response');
       if (!res.ok) {
         throw new Error(data.error || 'Failed to complete autonomous optimization loop.');
       }
