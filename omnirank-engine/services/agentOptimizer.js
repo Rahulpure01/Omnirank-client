@@ -639,7 +639,7 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
     patchLog.push(`Automatically injected descriptive alt text on ${patchedImagesCount} images`);
   }
 
-  // 10. Optimize or Inject Primary <h1>
+  // 10. Optimize or Inject Primary <h1> (preserve original brand/agency heading if already keyword-aligned)
   if ($("h1").length === 0) {
     const targetContainer = $("main").length > 0 ? $("main").first() : $body;
     targetContainer.prepend(`\n<h1 class="omnirank-primary-heading" style="margin-bottom: 1rem; font-weight: 800;">${assets.h1 || kw}</h1>\n`);
@@ -647,34 +647,50 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
   } else {
     const $firstH1 = $("h1").first();
     const currentH1Text = $firstH1.text().trim();
-    if (!currentH1Text.toLowerCase().includes(kw.toLowerCase())) {
+    const h1Lower = currentH1Text.toLowerCase();
+    const kwTokens = kw
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((t) => t.length > 2 && !["and", "for", "the", "with", "best"].includes(t));
+    const matchedTokens = kwTokens.filter((t) => h1Lower.includes(t)).length;
+    const isAlreadyAligned =
+      h1Lower.includes(kw.toLowerCase()) ||
+      (kwTokens.length > 0 && matchedTokens >= Math.ceil(kwTokens.length * 0.5));
+
+    if (!isAlreadyAligned) {
       $firstH1.text(assets.h1 || `${currentH1Text} - ${kw}`);
       patchLog.push(`Optimized primary <h1> with focus keyword`);
+    } else {
+      patchLog.push(`Preserved original keyword-aligned <h1>: "${currentH1Text}"`);
     }
   }
 
-  // 11. Injects AEO Position 0 Direct Answer Snippet
+  // 11. Injects AEO Position 0 Direct Answer Snippet (placed cleanly BELOW the Hero section to preserve above-the-fold layout)
   $(".omnirank-direct-answer").remove();
   const directAnswerHtml = `\n<!-- OmniRank AEO Position 0 Voice & Direct Answer Snippet -->
-<div class="omnirank-direct-answer" style="max-width: 80rem; margin: 16px auto; padding: 0 16px; box-sizing: border-box;">
-  <section style="border-left: 4px solid #7c3aed; background: #fdfaff; padding: 18px 22px; border-radius: 8px; font-family: system-ui, -apple-system, sans-serif; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
+<div class="omnirank-direct-answer" style="max-width: 80rem; margin: 20px auto; padding: 0 16px; box-sizing: border-box;">
+  <section style="border: 1px solid rgba(124, 58, 237, 0.25); border-left: 4px solid #7c3aed; background: rgba(124, 58, 237, 0.05); padding: 18px 22px; border-radius: 8px; font-family: system-ui, -apple-system, sans-serif;">
     <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #7c3aed; letter-spacing: 0.5px; margin-bottom: 6px;">
       ⚡ Direct Answer (Optimized for Voice Search &amp; AI Position 0)
     </div>
-    <p style="font-size: 1.05rem; line-height: 1.6; color: #1e1b4b; font-weight: 500; margin: 0;">
+    <p style="font-size: 1rem; line-height: 1.6; font-weight: 500; margin: 0;">
       ${assets.directAnswerSnippet || ""}
     </p>
   </section>
 </div>\n`;
 
-  if ($("main").length > 0) {
-    $("main").first().prepend(directAnswerHtml);
+  const mainSections = $("main > section");
+  if (mainSections.length >= 2) {
+    mainSections.first().after(directAnswerHtml);
+  } else if ($("main").length > 0) {
+    $("main").first().append(directAnswerHtml);
   } else if ($("h1").length > 0) {
     $("h1").first().after(directAnswerHtml);
   } else {
     $body.prepend(directAnswerHtml);
   }
-  patchLog.push("Embedded AEO Position 0 Direct Answer Snippet into page body");
+  patchLog.push("Embedded AEO Position 0 Direct Answer Snippet cleanly below Hero section");
 
   const cleanHtml = $.html()
     .replace(/â€“/g, "–")

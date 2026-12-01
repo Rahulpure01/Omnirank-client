@@ -22,10 +22,8 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
   const [isFixing, setIsFixing] = useState(false);
   const [fixResult, setFixResult] = useState(null);
   const [fixError, setFixError] = useState(null);
-  const [fixSubTab, setFixSubTab] = useState('fullpage'); // 'fullpage', 'diff', 'code', 'content', 'loop', 'verify'
+  const [fixSubTab, setFixSubTab] = useState('fullpage'); // 'fullpage', 'diff', 'code', 'content', 'loop'
   const [downloadedHtml, setDownloadedHtml] = useState(false);
-  const [isVerifying, setIsVerifying] = useState(false);
-  const [verifiedResult, setVerifiedResult] = useState(null);
 
   useEffect(() => {
     let ignore = false;
@@ -71,9 +69,6 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
       // Automatically activate AI Auto-Code & 85+ Patched Page
       if (data.autoFix) {
         setFixResult(data.autoFix);
-        if (data.autoFix.verification) {
-          setVerifiedResult(data.autoFix.verification);
-        }
         setActiveTab('autofix');
       }
 
@@ -114,39 +109,10 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
       }
 
       setFixResult(data);
-      if (data.verification) {
-        setVerifiedResult(data.verification);
-      }
     } catch (err) {
       setFixError(err.message || 'Auto-fix agent encountered an issue. Please try again.');
     } finally {
       setIsFixing(false);
-    }
-  };
-
-  const handleVerifyFix = async () => {
-    if (!fixResult) return;
-    setIsVerifying(true);
-    setFixSubTab('verify');
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/audit/verify-fix`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          auditId: auditData?.id,
-          html: fixResult.fullPageHtml || fixResult.readyToPasteHtml,
-          url: url.trim() || auditData?.url,
-          keyword: auditData?.report?.detectedKeyword || auditData?.targetKeyword,
-        }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setVerifiedResult(data);
-      }
-    } catch (err) {
-      console.error('Verify fix error:', err);
-    } finally {
-      setIsVerifying(false);
     }
   };
 
@@ -812,7 +778,13 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                     className="inline-flex items-center justify-center gap-2 px-4 sm:px-5 py-3 rounded-xl bg-gradient-to-r from-amber-500 via-purple-600 to-indigo-600 hover:from-amber-400 hover:to-indigo-500 text-white text-xs sm:text-sm font-black shadow-lg shadow-purple-950/50 transition cursor-pointer active:scale-95 whitespace-nowrap"
                   >
                     {isFixing ? <RefreshCw className="w-4 h-4 animate-spin text-white" /> : <Zap className="w-4 h-4 text-amber-300 fill-amber-300" />}
-                    <span>{isFixing ? 'Agent Loop Running...' : '⚡ Fix It with AI (Target: 85+)'}</span>
+                    <span>
+                      {isFixing
+                        ? 'Agent Loop Running...'
+                        : fixResult
+                          ? '🔄 Re-Optimize with AI (85+)'
+                          : '⚡ Fix It with AI (Target: 85+)'}
+                    </span>
                   </button>
 
                   <button
@@ -1034,14 +1006,14 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                             onClick={() => setFixSubTab('diff')}
                             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                               fixSubTab === 'diff'
-                                ? 'bg-neutral-900 text-white shadow-2xs'
-                                : 'bg-neutral-100 text-neutral-600 hover:text-neutral-900'
+                                ? 'bg-emerald-600 text-white shadow-2xs'
+                                : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
                             }`}
                           >
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                            <span>Automated Patches</span>
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>✅ Before vs After Proof</span>
                             {(fixResult.patchSummary || []).length > 0 && (
-                              <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-white text-[9px]">
+                              <span className={`px-1.5 py-0.2 rounded-full text-[9px] ${fixSubTab === 'diff' ? 'bg-white/20 text-white' : 'bg-emerald-200 text-emerald-900'}`}>
                                 {fixResult.patchSummary.length}
                               </span>
                             )}
@@ -1081,20 +1053,6 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                           >
                             <Layers className="w-3.5 h-3.5" />
                             <span>Agent Loop Log</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={handleVerifyFix}
-                            disabled={isVerifying}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                              fixSubTab === 'verify'
-                                ? 'bg-emerald-600 text-white shadow-2xs'
-                                : 'bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100'
-                            }`}
-                          >
-                            {isVerifying ? <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-600" /> : <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />}
-                            <span>{isVerifying ? 'Re-Auditing...' : '🧪 Verify Fix Score'}</span>
                           </button>
                         </div>
 
@@ -1167,34 +1125,112 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                         </div>
                       )}
 
-                      {/* SUB-TAB: AUTOMATED PATCHES LOG */}
-                      {fixSubTab === 'diff' && (
-                        <div className="space-y-3 text-xs">
-                          <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200/80 space-y-2.5">
-                            <span className="font-bold text-neutral-900 block text-xs">
-                              Automated Fixes Applied by Agent on This Page:
-                            </span>
-                            <div className="space-y-1.5">
-                              {(fixResult.patchSummary || [
-                                "Updated <title> tag with primary focus keyword",
-                                "Injected high-CTR meta description (140-160 chars)",
-                                "Configured self-referencing canonical tag",
-                                "Injected AI crawler & indexing robots directive",
-                                "Injected Open Graph social sharing tags",
-                                "Injected Schema.org JSON-LD (FAQPage/WebPage structured data)",
-                                "Automatically injected descriptive alt text on all missing images",
-                                "Optimized primary <h1> heading with focus topic",
-                                "Embedded AEO Position 0 Direct Answer Snippet into page body"
-                              ]).map((patch, idx) => (
-                                <div key={idx} className="p-2.5 rounded-lg bg-white border border-neutral-200/80 flex items-center gap-2.5 shadow-2xs">
-                                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                                  <span className="font-medium text-neutral-800">{patch}</span>
+                      {/* SUB-TAB: UNIFIED BEFORE VS AFTER PROOF & AUTOMATED PATCHES */}
+                      {fixSubTab === 'diff' && (() => {
+                        const activeVerify = fixResult.verification || {};
+                        const checksList = activeVerify.checks || [];
+                        const passedCount = checksList.filter((c) => c.passed).length;
+                        const tagDiff = activeVerify.tagDiff || [];
+
+                        return (
+                          <div className="space-y-4 text-xs">
+                            {/* Exact Side-by-Side Before vs After Tag Diff */}
+                            {tagDiff.length > 0 && (
+                              <div className="space-y-2">
+                                <div className="text-xs font-bold text-neutral-900 flex items-center justify-between">
+                                  <span>Exact HTML Before vs After Proof (Original vs Fixed Code):</span>
+                                  {activeVerify.scoreDelta && (
+                                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">
+                                      {activeVerify.before?.overall ?? 0} ➡️ {activeVerify.after?.overall ?? 0}/100 ({activeVerify.scoreDelta})
+                                    </span>
+                                  )}
                                 </div>
-                              ))}
+                                <div className="overflow-x-auto rounded-xl border border-neutral-200 bg-white">
+                                  <table className="w-full text-left border-collapse text-[11px]">
+                                    <thead>
+                                      <tr className="bg-neutral-100 border-b border-neutral-200 text-neutral-700 font-bold">
+                                        <th className="p-2.5">Element</th>
+                                        <th className="p-2.5">Before (Original HTML)</th>
+                                        <th className="p-2.5">After (Fixed HTML)</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-neutral-100">
+                                      {tagDiff.map((row, idx) => (
+                                        <tr key={idx} className={row.improved ? 'bg-emerald-50/40' : ''}>
+                                          <td className="p-2.5 font-bold text-neutral-900 whitespace-nowrap">{row.field}</td>
+                                          <td className="p-2.5 text-neutral-500">{row.before}</td>
+                                          <td className="p-2.5 text-emerald-800 font-semibold">
+                                            {row.improved && <span className="mr-1">✅</span>}
+                                            {row.after}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Automated Fixes Applied */}
+                            <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200/80 space-y-2.5">
+                              <span className="font-bold text-neutral-900 block text-xs">
+                                Automated Fixes Applied by Agent on This Page:
+                              </span>
+                              <div className="space-y-1.5">
+                                {(fixResult.patchSummary || []).map((patch, idx) => (
+                                  <div key={idx} className="p-2.5 rounded-lg bg-white border border-neutral-200/80 flex items-center gap-2.5 shadow-2xs">
+                                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                                    <span className="font-medium text-neutral-800">{patch}</span>
+                                  </div>
+                                ))}
+                              </div>
                             </div>
+
+                            {/* Deterministic DOM Audit Checks */}
+                            {checksList.length > 0 && (
+                              <div className="space-y-2">
+                                <div className="text-xs font-bold text-neutral-800 flex items-center justify-between">
+                                  <span>Deterministic DOM Checks on Fixed HTML:</span>
+                                  <span className="text-[11px] text-emerald-700 font-semibold">
+                                    {passedCount}/{checksList.length} Checks Passed
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-1 gap-2">
+                                  {checksList.map((item, idx) => (
+                                    <div
+                                      key={idx}
+                                      className={`p-3 rounded-xl bg-white border flex items-start gap-3 shadow-2xs ${
+                                        item.passed ? 'border-emerald-100' : 'border-amber-200'
+                                      }`}
+                                    >
+                                      {item.passed ? (
+                                        <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                                      ) : (
+                                        <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                                      )}
+                                      <div className="flex-1 text-xs">
+                                        <div className="flex items-center justify-between">
+                                          <span className="font-bold text-neutral-900">{item.check}</span>
+                                          <span
+                                            className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                                              item.passed
+                                                ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                                                : 'text-amber-700 bg-amber-50 border-amber-200'
+                                            }`}
+                                          >
+                                            {item.score}
+                                          </span>
+                                        </div>
+                                        <div className="text-neutral-500 text-[11px] mt-0.5">{item.detail}</div>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
 
                       {/* SUB-TAB: READY-TO-PASTE HTML SNIPPET */}
                       {fixSubTab === 'code' && (
@@ -1308,132 +1344,6 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                           ))}
                         </div>
                       )}
-
-                      {/* SUB-TAB 4: VERIFIED FIX RE-AUDIT & CLIENT PROOF */}
-                      {fixSubTab === 'verify' && (() => {
-                        const activeVerify = verifiedResult || fixResult.verification || {};
-                        const beforeScores = activeVerify.before || fixResult.initialScores || {};
-                        const afterScores = activeVerify.after || fixResult.finalScores || {};
-                        const checksList = activeVerify.checks || [];
-                        const passedCount = checksList.filter((c) => c.passed).length;
-                        const tagDiff = activeVerify.tagDiff || [];
-
-                        return (
-                          <div className="space-y-4">
-                            <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-emerald-950 via-neutral-900 to-indigo-950 text-white border border-emerald-500/40 shadow-md">
-                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                                <div>
-                                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold uppercase tracking-wider mb-1">
-                                    <CheckCircle className="w-3.5 h-3.5 text-emerald-400" />
-                                    Real DOM Code Re-Audit (Zero Hardcoded Scores)
-                                  </div>
-                                  <h4 className="text-base sm:text-lg font-black tracking-tight text-white">
-                                    Before Fix: {beforeScores.overall ?? 0}/100 ➡️ After Fix: <span className="text-emerald-400">{afterScores.overall ?? 0}/100</span>
-                                    {activeVerify.scoreDelta && (
-                                      <span className="ml-2.5 text-xs text-emerald-300 font-bold">({activeVerify.scoreDelta} Real Gain)</span>
-                                    )}
-                                  </h4>
-                                  <p className="text-xs text-neutral-300 mt-1">
-                                    {activeVerify.verdict || 'Har tag ko Original HTML aur Patched HTML mein real DOM parser se compare kiya gaya hai.'}
-                                  </p>
-                                </div>
-
-                                <div className="flex items-center gap-2 shrink-0">
-                                  <div className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-center min-w-[65px]">
-                                    <div className="text-[9px] uppercase font-bold text-emerald-300">SEO</div>
-                                    <div className="text-lg font-black text-white">{afterScores.seo ?? 0}</div>
-                                    <div className="text-[9px] text-emerald-200/70">was {beforeScores.seo ?? 0}</div>
-                                  </div>
-                                  <div className="px-3 py-2 rounded-xl bg-purple-500/20 border border-purple-400/40 text-center min-w-[65px]">
-                                    <div className="text-[9px] uppercase font-bold text-purple-300">AEO</div>
-                                    <div className="text-lg font-black text-white">{afterScores.aeo ?? 0}</div>
-                                    <div className="text-[9px] text-purple-200/70">was {beforeScores.aeo ?? 0}</div>
-                                  </div>
-                                  <div className="px-3 py-2 rounded-xl bg-amber-500/20 border border-amber-400/40 text-center min-w-[65px]">
-                                    <div className="text-[9px] uppercase font-bold text-amber-300">GEO</div>
-                                    <div className="text-lg font-black text-white">{afterScores.geo ?? 0}</div>
-                                    <div className="text-[9px] text-amber-200/70">was {beforeScores.geo ?? 0}</div>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Exact Side-by-Side Before vs After Tag Diff */}
-                            {tagDiff.length > 0 && (
-                              <div className="space-y-2">
-                                <div className="text-xs font-bold text-neutral-900">
-                                  Exact HTML Before vs After Proof (Original vs Fixed Code):
-                                </div>
-                                <div className="overflow-x-auto rounded-xl border border-neutral-200 bg-white">
-                                  <table className="w-full text-left border-collapse text-[11px]">
-                                    <thead>
-                                      <tr className="bg-neutral-100 border-b border-neutral-200 text-neutral-700 font-bold">
-                                        <th className="p-2.5">Element</th>
-                                        <th className="p-2.5">Before (Original HTML)</th>
-                                        <th className="p-2.5">After (Fixed HTML)</th>
-                                      </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-neutral-100">
-                                      {tagDiff.map((row, idx) => (
-                                        <tr key={idx} className={row.improved ? 'bg-emerald-50/40' : ''}>
-                                          <td className="p-2.5 font-bold text-neutral-900 whitespace-nowrap">{row.field}</td>
-                                          <td className="p-2.5 text-neutral-500">{row.before}</td>
-                                          <td className="p-2.5 text-emerald-800 font-semibold">
-                                            {row.improved && <span className="mr-1">✅</span>}
-                                            {row.after}
-                                          </td>
-                                        </tr>
-                                      ))}
-                                    </tbody>
-                                  </table>
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Deterministic Checks Breakdown */}
-                            <div className="space-y-2">
-                              <div className="text-xs font-bold text-neutral-800 flex items-center justify-between">
-                                <span>Deterministic DOM Audit Breakdown on Fixed HTML:</span>
-                                <span className="text-[11px] text-emerald-700 font-semibold">
-                                  {passedCount}/{checksList.length} Checks Passed
-                                </span>
-                              </div>
-
-                              <div className="grid grid-cols-1 gap-2">
-                                {checksList.map((item, idx) => (
-                                  <div
-                                    key={idx}
-                                    className={`p-3 rounded-xl bg-white border flex items-start gap-3 shadow-2xs ${
-                                      item.passed ? 'border-emerald-100' : 'border-amber-200'
-                                    }`}
-                                  >
-                                    {item.passed ? (
-                                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                                    ) : (
-                                      <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                                    )}
-                                    <div className="flex-1 text-xs">
-                                      <div className="flex items-center justify-between">
-                                        <span className="font-bold text-neutral-900">{item.check}</span>
-                                        <span
-                                          className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
-                                            item.passed
-                                              ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
-                                              : 'text-amber-700 bg-amber-50 border-amber-200'
-                                          }`}
-                                        >
-                                          {item.score}
-                                        </span>
-                                      </div>
-                                      <div className="text-neutral-500 text-[11px] mt-0.5">{item.detail}</div>
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })()}
 
                     </div>
                   )}
