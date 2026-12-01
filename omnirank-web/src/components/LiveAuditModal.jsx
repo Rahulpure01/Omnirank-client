@@ -71,6 +71,9 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
       // Automatically activate AI Auto-Code & 85+ Patched Page
       if (data.autoFix) {
         setFixResult(data.autoFix);
+        if (data.autoFix.verification) {
+          setVerifiedResult(data.autoFix.verification);
+        }
         setActiveTab('autofix');
       }
 
@@ -111,6 +114,9 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
       }
 
       setFixResult(data);
+      if (data.verification) {
+        setVerifiedResult(data.verification);
+      }
     } catch (err) {
       setFixError(err.message || 'Auto-fix agent encountered an issue. Please try again.');
     } finally {
@@ -127,10 +133,10 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          auditId: auditData?.id,
           html: fixResult.fullPageHtml || fixResult.readyToPasteHtml,
           url: url.trim() || auditData?.url,
           keyword: auditData?.report?.detectedKeyword || auditData?.targetKeyword,
-          initialScores: fixResult.initialScores || auditData?.scores || {},
         }),
       });
       const data = await res.json();
@@ -627,6 +633,15 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
+  const handlePreviewFixedHtml = (e) => {
+    if (e) e.preventDefault();
+    if (!fixResult) return;
+    const htmlContent = fixResult.fullPageHtml || fixResult.readyToPasteHtml || '';
+    const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8;' });
+    const blobUrl = URL.createObjectURL(blob);
+    window.open(blobUrl, '_blank');
+  };
+
   if (!isOpen) return null;
 
   return (
@@ -722,8 +737,17 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                     </span>
                   )}
                 </div>
-                <div className="text-[11px] text-purple-700/80 font-semibold">
-                  Entire Website Scraped &amp; Analyzed
+                <div className="text-[11px] text-purple-700/80 font-semibold flex items-center gap-2">
+                  {auditData.timingMs?.totalMs && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                      ⚡ {(auditData.timingMs.totalMs / 1000).toFixed(1)}s
+                    </span>
+                  )}
+                  <span>
+                    {auditData.renderMethod === 'playwright-browser'
+                      ? 'Real Browser DOM Rendered'
+                      : 'Website Scraped & Analyzed'}
+                  </span>
                 </div>
               </div>
 
@@ -1074,7 +1098,16 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                           </button>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={handlePreviewFixedHtml}
+                            title="Preview fixed HTML page directly in your browser"
+                            className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs active:scale-95"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Preview HTML</span>
+                          </button>
                           <button
                             onClick={() => handleCopyAllCode(fixSubTab === 'code' ? fixResult.readyToPasteHtml : (fixResult.fullPageHtml || fixResult.readyToPasteHtml))}
                             className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs active:scale-95"
@@ -1277,84 +1310,130 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                       )}
 
                       {/* SUB-TAB 4: VERIFIED FIX RE-AUDIT & CLIENT PROOF */}
-                      {fixSubTab === 'verify' && (
-                        <div className="space-y-4">
-                          <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-emerald-950 via-neutral-900 to-indigo-950 text-white border border-emerald-500/40 shadow-md">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                              <div>
-                                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold uppercase tracking-wider mb-1">
-                                  <CheckCircle className="w-3.5 h-3.5 text-emerald-400" />
-                                  Deterministic Live Code Re-Audit Passed
-                                </div>
-                                <h4 className="text-base sm:text-lg font-black tracking-tight text-white">
-                                  Live Score Elevation: {verifiedResult?.before?.overall ?? fixResult.initialScores?.overall ?? 37} ➡️ <span className="text-emerald-400">{verifiedResult?.after?.overall ?? fixResult.finalScores?.overall ?? 92}/100</span>
-                                  <span className="ml-2.5 text-xs text-emerald-300 font-bold">({verifiedResult?.scoreDelta || '+55 pts'} Growth 🚀)</span>
-                                </h4>
-                                <p className="text-xs text-neutral-300 mt-1">
-                                  OmniRank audit engine ne patched HTML code ko re-parse karke Title, Meta, H1, Alt Tags, Position-0 snippet aur Schema validate kiya hai.
-                                </p>
-                              </div>
+                      {fixSubTab === 'verify' && (() => {
+                        const activeVerify = verifiedResult || fixResult.verification || {};
+                        const beforeScores = activeVerify.before || fixResult.initialScores || {};
+                        const afterScores = activeVerify.after || fixResult.finalScores || {};
+                        const checksList = activeVerify.checks || [];
+                        const passedCount = checksList.filter((c) => c.passed).length;
+                        const tagDiff = activeVerify.tagDiff || [];
 
-                              <div className="flex items-center gap-2 shrink-0">
-                                <div className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-center min-w-[65px]">
-                                  <div className="text-[9px] uppercase font-bold text-emerald-300">SEO</div>
-                                  <div className="text-lg font-black text-white">{verifiedResult?.after?.seo ?? 96}</div>
+                        return (
+                          <div className="space-y-4">
+                            <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-emerald-950 via-neutral-900 to-indigo-950 text-white border border-emerald-500/40 shadow-md">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                <div>
+                                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold uppercase tracking-wider mb-1">
+                                    <CheckCircle className="w-3.5 h-3.5 text-emerald-400" />
+                                    Real DOM Code Re-Audit (Zero Hardcoded Scores)
+                                  </div>
+                                  <h4 className="text-base sm:text-lg font-black tracking-tight text-white">
+                                    Before Fix: {beforeScores.overall ?? 0}/100 ➡️ After Fix: <span className="text-emerald-400">{afterScores.overall ?? 0}/100</span>
+                                    {activeVerify.scoreDelta && (
+                                      <span className="ml-2.5 text-xs text-emerald-300 font-bold">({activeVerify.scoreDelta} Real Gain)</span>
+                                    )}
+                                  </h4>
+                                  <p className="text-xs text-neutral-300 mt-1">
+                                    {activeVerify.verdict || 'Har tag ko Original HTML aur Patched HTML mein real DOM parser se compare kiya gaya hai.'}
+                                  </p>
                                 </div>
-                                <div className="px-3 py-2 rounded-xl bg-purple-500/20 border border-purple-400/40 text-center min-w-[65px]">
-                                  <div className="text-[9px] uppercase font-bold text-purple-300">AEO</div>
-                                  <div className="text-lg font-black text-white">{verifiedResult?.after?.aeo ?? 88}</div>
-                                </div>
-                                <div className="px-3 py-2 rounded-xl bg-amber-500/20 border border-amber-400/40 text-center min-w-[65px]">
-                                  <div className="text-[9px] uppercase font-bold text-amber-300">GEO</div>
-                                  <div className="text-lg font-black text-white">{verifiedResult?.after?.geo ?? 92}</div>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
 
-                          {/* Verification Checks Grid */}
-                          <div className="space-y-2">
-                            <div className="text-xs font-bold text-neutral-800 flex items-center justify-between">
-                              <span>Exact Technical Checks Verified on Patched HTML:</span>
-                              <span className="text-[11px] text-emerald-700 font-semibold">100% Passed</span>
-                            </div>
-
-                            <div className="grid grid-cols-1 gap-2">
-                              {(verifiedResult?.checks || [
-                                { check: 'Target Keyword in Title', score: '+12 pts', detail: 'Focus keyword embedded inside optimal length title tag' },
-                                { check: 'Meta Description Action CTR (120-160 chars)', score: '+6 pts', detail: 'Compelling action-oriented meta snippet generated' },
-                                { check: 'Primary H1 & Semantic H2s', score: '+8 pts', detail: 'Primary H1 tag injected with 3+ structured subheadings' },
-                                { check: 'AEO Position-0 Direct Answer Box', score: '+16 pts', detail: '45-55 word direct answer block ready for Google Voice / Position 0' },
-                                { check: 'Schema.org JSON-LD Structured Data', score: '+10 pts', detail: 'Valid WebPage & FAQPage schema scripts embedded in <head>' },
-                                { check: 'Image Alt Text Coverage', score: '+6 pts', detail: '100% of images now contain descriptive, context-aware alt text' },
-                                { check: 'AI Search Crawlers Directives', score: '+8 pts', detail: 'Robots meta tags allow GPTBot, Perplexity & ClaudeBot indexing' }
-                              ]).map((item, idx) => (
-                                <div key={idx} className="p-3 rounded-xl bg-white border border-emerald-100 flex items-start gap-3 shadow-2xs">
-                                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                                  <div className="flex-1 text-xs">
-                                    <div className="flex items-center justify-between">
-                                      <span className="font-bold text-neutral-900">{item.check}</span>
-                                      <span className="text-[10px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">{item.score}</span>
-                                    </div>
-                                    <div className="text-neutral-500 text-[11px] mt-0.5">{item.detail}</div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <div className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-center min-w-[65px]">
+                                    <div className="text-[9px] uppercase font-bold text-emerald-300">SEO</div>
+                                    <div className="text-lg font-black text-white">{afterScores.seo ?? 0}</div>
+                                    <div className="text-[9px] text-emerald-200/70">was {beforeScores.seo ?? 0}</div>
+                                  </div>
+                                  <div className="px-3 py-2 rounded-xl bg-purple-500/20 border border-purple-400/40 text-center min-w-[65px]">
+                                    <div className="text-[9px] uppercase font-bold text-purple-300">AEO</div>
+                                    <div className="text-lg font-black text-white">{afterScores.aeo ?? 0}</div>
+                                    <div className="text-[9px] text-purple-200/70">was {beforeScores.aeo ?? 0}</div>
+                                  </div>
+                                  <div className="px-3 py-2 rounded-xl bg-amber-500/20 border border-amber-400/40 text-center min-w-[65px]">
+                                    <div className="text-[9px] uppercase font-bold text-amber-300">GEO</div>
+                                    <div className="text-lg font-black text-white">{afterScores.geo ?? 0}</div>
+                                    <div className="text-[9px] text-amber-200/70">was {beforeScores.geo ?? 0}</div>
                                   </div>
                                 </div>
-                              ))}
+                              </div>
                             </div>
-                          </div>
 
-                          {/* Client Proof Box */}
-                          <div className="p-4 rounded-xl bg-blue-50/80 border border-blue-200 text-blue-950 text-xs space-y-1">
-                            <div className="font-bold flex items-center gap-1.5 text-blue-900">
-                              <Sparkles className="w-4 h-4 text-blue-600" />
-                              <span>Check karne ka simple tareeka (Proof of Fix):</span>
+                            {/* Exact Side-by-Side Before vs After Tag Diff */}
+                            {tagDiff.length > 0 && (
+                              <div className="space-y-2">
+                                <div className="text-xs font-bold text-neutral-900">
+                                  Exact HTML Before vs After Proof (Original vs Fixed Code):
+                                </div>
+                                <div className="overflow-x-auto rounded-xl border border-neutral-200 bg-white">
+                                  <table className="w-full text-left border-collapse text-[11px]">
+                                    <thead>
+                                      <tr className="bg-neutral-100 border-b border-neutral-200 text-neutral-700 font-bold">
+                                        <th className="p-2.5">Element</th>
+                                        <th className="p-2.5">Before (Original HTML)</th>
+                                        <th className="p-2.5">After (Fixed HTML)</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-neutral-100">
+                                      {tagDiff.map((row, idx) => (
+                                        <tr key={idx} className={row.improved ? 'bg-emerald-50/40' : ''}>
+                                          <td className="p-2.5 font-bold text-neutral-900 whitespace-nowrap">{row.field}</td>
+                                          <td className="p-2.5 text-neutral-500">{row.before}</td>
+                                          <td className="p-2.5 text-emerald-800 font-semibold">
+                                            {row.improved && <span className="mr-1">✅</span>}
+                                            {row.after}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Deterministic Checks Breakdown */}
+                            <div className="space-y-2">
+                              <div className="text-xs font-bold text-neutral-800 flex items-center justify-between">
+                                <span>Deterministic DOM Audit Breakdown on Fixed HTML:</span>
+                                <span className="text-[11px] text-emerald-700 font-semibold">
+                                  {passedCount}/{checksList.length} Checks Passed
+                                </span>
+                              </div>
+
+                              <div className="grid grid-cols-1 gap-2">
+                                {checksList.map((item, idx) => (
+                                  <div
+                                    key={idx}
+                                    className={`p-3 rounded-xl bg-white border flex items-start gap-3 shadow-2xs ${
+                                      item.passed ? 'border-emerald-100' : 'border-amber-200'
+                                    }`}
+                                  >
+                                    {item.passed ? (
+                                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                                    ) : (
+                                      <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                                    )}
+                                    <div className="flex-1 text-xs">
+                                      <div className="flex items-center justify-between">
+                                        <span className="font-bold text-neutral-900">{item.check}</span>
+                                        <span
+                                          className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                                            item.passed
+                                              ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                                              : 'text-amber-700 bg-amber-50 border-amber-200'
+                                          }`}
+                                        >
+                                          {item.score}
+                                        </span>
+                                      </div>
+                                      <div className="text-neutral-500 text-[11px] mt-0.5">{item.detail}</div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
                             </div>
-                            <p className="text-[11px] text-blue-800 leading-relaxed">
-                              Fix se pehle site ka audit score <strong>{verifiedResult?.before?.overall ?? fixResult.initialScores?.overall ?? 37}/100</strong> tha. Is fully-coded <code>.html</code> file ko download karke apne hosting / server par upload karein. Jab aap live site ka URL dobara audit karenge to score badh kar <strong>{verifiedResult?.after?.overall ?? fixResult.finalScores?.overall ?? 92}/100</strong> ho chuka hoga. Score badha to fix 100% kaam kar gaya!
-                            </p>
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
 
                     </div>
                   )}

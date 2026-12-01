@@ -68,7 +68,7 @@ async function auditSinglePage(pageUrl) {
         "Accept": "text/html",
       },
       redirect: "follow",
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(1800),
     });
 
     const status = res.status;

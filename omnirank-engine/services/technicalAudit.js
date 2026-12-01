@@ -92,7 +92,7 @@ async function checkRobotsAndAiCrawlers(targetUrl) {
   try {
     const res = await fetch(robotsUrl, {
       headers: { "User-Agent": "OmniRank-Crawler/2.0" },
-      signal: AbortSignal.timeout(3500),
+      signal: AbortSignal.timeout(1800),
     });
     if (res.ok) {
       robotsTxt = await res.text();
@@ -197,7 +197,7 @@ async function checkSitemapXml(targetUrl, sitemapsInRobots = []) {
       const res = await fetch(sUrl, {
         method: "HEAD",
         headers: { "User-Agent": "OmniRank-Crawler/2.0" },
-        signal: AbortSignal.timeout(3000),
+        signal: AbortSignal.timeout(1800),
       });
 
       if (res.ok) {
@@ -257,7 +257,7 @@ async function checkInternalLinksAndBroken(targetUrl, $) {
   });
 
   const internalArray = Array.from(internalLinks);
-  const sampleToCheck = internalArray.slice(0, 8); // sample top 8 links for fast response
+  const sampleToCheck = internalArray.slice(0, 5); // sample top 5 links for sub-2s response
   const brokenLinks = [];
   const checkedLinks = [];
 
@@ -267,7 +267,7 @@ async function checkInternalLinksAndBroken(targetUrl, $) {
         const res = await fetch(linkUrl, {
           method: "HEAD",
           headers: { "User-Agent": "OmniRank-Crawler/2.0" },
-          signal: AbortSignal.timeout(2800),
+          signal: AbortSignal.timeout(1500),
         });
 
         const status = res.status;
@@ -283,7 +283,7 @@ async function checkInternalLinksAndBroken(targetUrl, $) {
           const getRes = await fetch(linkUrl, {
             method: "GET",
             headers: { "User-Agent": "OmniRank-Crawler/2.0" },
-            signal: AbortSignal.timeout(2800),
+            signal: AbortSignal.timeout(1500),
           });
           const status = getRes.status;
           const isBroken = status >= 400;
@@ -375,13 +375,18 @@ export async function runTechnicalAudit(targetUrl, html, $) {
   const httpsAndCanonical = checkHttpsAndCanonical(targetUrl, $);
   const images = checkImagesAlt($);
 
-  // Parallel asynchronous network checks
-  const [robotsResult, linksResult] = await Promise.all([
+  // Parallel asynchronous network checks (including default sitemap check)
+  const [robotsResult, linksResult, defaultSitemapResult] = await Promise.all([
     checkRobotsAndAiCrawlers(targetUrl),
     checkInternalLinksAndBroken(targetUrl, $),
+    checkSitemapXml(targetUrl, []),
   ]);
 
-  const sitemapResult = await checkSitemapXml(targetUrl, robotsResult.sitemapsInRobots);
+  const sitemapResult = defaultSitemapResult.exists
+    ? defaultSitemapResult
+    : robotsResult.sitemapsInRobots?.length > 0
+      ? await checkSitemapXml(targetUrl, robotsResult.sitemapsInRobots)
+      : defaultSitemapResult;
   const endTime = Date.now();
 
   const webVitals = evaluateWebVitalsAndPerformance(html, $, startTime, endTime);

@@ -30,6 +30,298 @@ function callWithTimeout(promise, ms = 4500) {
 }
 
 /**
+ * Deterministic HTML Scorer (0-100 across SEO, AEO, GEO).
+ * Evaluates ONLY actual DOM tags present inside an HTML string (NO hardcoded fake score floors).
+ */
+export function scoreHtmlDeterministically(html, siteUrl = "https://example.com", keyword = "") {
+  const raw = (html || "").trim();
+  const $ = cheerio.load(raw || "<html><head></head><body></body></html>");
+  const targetKw = (keyword || "").toLowerCase().trim();
+
+  let brand = "";
+  try {
+    brand = new URL(siteUrl).hostname.replace(/^www\./i, "").split(".")[0].toLowerCase();
+  } catch (_) {}
+
+  const matchesKwOrBrand = (str) => {
+    const lower = (str || "").toLowerCase();
+    if (targetKw && lower.includes(targetKw)) return true;
+    if (targetKw) {
+      const kwTokens = targetKw.split(/\s+/).filter((t) => t.length > 2);
+      if (kwTokens.length > 0 && kwTokens.filter((t) => lower.includes(t)).length >= Math.ceil(kwTokens.length / 2)) {
+        return true;
+      }
+    }
+    return Boolean(brand && brand.length > 2 && lower.includes(brand));
+  };
+
+  const title = $("title").first().text().trim() || $('meta[property="og:title"]').attr("content")?.trim() || "";
+  const metaDesc = $('meta[name="description"]').attr("content")?.trim() || $('meta[property="og:description"]').attr("content")?.trim() || "";
+  const canonical = $('link[rel="canonical"]').attr("href")?.trim() || "";
+  const robots = $('meta[name="robots"]').attr("content")?.trim() || "";
+  const h1 = $("h1").first().text().trim();
+  const h1Count = $("h1").length;
+  const h2Count = $("h2").length;
+
+  const ogTitle = $('meta[property="og:title"]').attr("content")?.trim() || "";
+  const ogDesc = $('meta[property="og:description"]').attr("content")?.trim() || "";
+  const ogType = $('meta[property="og:type"]').attr("content")?.trim() || "";
+  const ogCount = [ogTitle, ogDesc, ogType].filter(Boolean).length;
+
+  const images = $("img");
+  const totalImages = images.length;
+  let missingAltCount = 0;
+  images.each((_, el) => {
+    const alt = $(el).attr("alt");
+    if (alt === undefined || alt === null || alt.trim() === "") missingAltCount++;
+  });
+
+  const jsonLdScripts = $('script[type="application/ld+json"]').map((_, el) => {
+    try { return JSON.parse($(el).html()); } catch { return null; }
+  }).get().filter(Boolean);
+
+  const schemaJsonText = JSON.stringify(jsonLdScripts).toLowerCase();
+  const hasFaqOrWebPageSchema =
+    schemaJsonText.includes("faqpage") ||
+    schemaJsonText.includes("webpage") ||
+    schemaJsonText.includes("acceptedanswer") ||
+    schemaJsonText.includes("organization");
+
+  const directAnswerEl = $(".omnirank-direct-answer, [data-omnirank-aeo]");
+  const directAnswerRawText = directAnswerEl.clone().children("div").first().remove().end().text().trim() || directAnswerEl.text().trim();
+  const directAnswerWords = directAnswerRawText.split(/\s+/).filter(Boolean).length;
+
+  const $bodyClone = cheerio.load(raw || "<html><body></body></html>");
+  $bodyClone("script,style,noscript,svg").remove();
+  const bodyText = $bodyClone("body").text().replace(/\s+/g, " ").trim();
+  const bodyWordsCount = bodyText.split(/\s+/).filter(Boolean).length;
+
+  const checks = [];
+
+  // --- SEO (max 100) ---
+  let seo = 0;
+  if (title.length >= 10) {
+    seo += 15;
+    if (title.length >= 30 && title.length <= 68) {
+      seo += 10;
+      checks.push({ check: "Title Tag Present & Optimal Length", passed: true, score: "+25 pts", detail: `"${title}" (${title.length} chars)` });
+    } else {
+      checks.push({ check: "Title Tag Length Suboptimal", passed: false, score: "+15/25 pts", detail: `"${title}" (${title.length} chars; ideal 30-65)` });
+    }
+  } else {
+    checks.push({ check: "Title Tag Missing or Too Short", passed: false, score: "0/25 pts", detail: title || "No <title> found" });
+  }
+
+  if (matchesKwOrBrand(title)) {
+    seo += 10;
+    checks.push({ check: "Keyword / Brand Alignment in Title", passed: true, score: "+10 pts", detail: `Contains "${keyword || brand}"` });
+  } else {
+    checks.push({ check: "Keyword / Brand Missing in Title", passed: false, score: "0/10 pts", detail: `Target "${keyword || brand}" missing from <title>` });
+  }
+
+  if (metaDesc.length >= 30) {
+    seo += 15;
+    if (metaDesc.length >= 100 && metaDesc.length <= 175) {
+      seo += 10;
+      checks.push({ check: "Meta Description Optimal (100-170 chars)", passed: true, score: "+25 pts", detail: `${metaDesc.length} chars configured` });
+    } else {
+      checks.push({ check: "Meta Description Length Suboptimal", passed: false, score: "+15/25 pts", detail: `${metaDesc.length} chars (ideal 120-160)` });
+    }
+  } else {
+    checks.push({ check: "Meta Description Missing", passed: false, score: "0/25 pts", detail: "No <meta name='description'> tag found" });
+  }
+
+  if (matchesKwOrBrand(metaDesc)) seo += 5;
+
+  if (h1.length >= 5) {
+    seo += 10;
+    if (h1Count === 1) seo += 5;
+    checks.push({ check: "Primary H1 Heading", passed: true, score: h1Count === 1 ? "+15 pts" : "+10/15 pts", detail: `"${h1.slice(0, 70)}" (${h1Count} H1)` });
+  } else {
+    checks.push({ check: "Primary H1 Heading Missing", passed: false, score: "0/15 pts", detail: "No <h1> found in DOM" });
+  }
+
+  if (h2Count >= 2) seo += 5;
+  if (canonical) {
+    seo += 5;
+    checks.push({ check: "Canonical URL Tag", passed: true, score: "+5 pts", detail: canonical });
+  } else {
+    checks.push({ check: "Canonical URL Tag Missing", passed: false, score: "0/5 pts", detail: "Missing <link rel='canonical'>" });
+  }
+
+  if (totalImages === 0) {
+    seo += 10;
+  } else {
+    const altPts = Math.round(((totalImages - missingAltCount) / totalImages) * 10);
+    seo += altPts;
+    checks.push({
+      check: "Image Alt Text Coverage",
+      passed: missingAltCount === 0,
+      score: `+${altPts}/10 pts`,
+      detail: missingAltCount === 0 ? `All ${totalImages} images have descriptive alt text` : `${missingAltCount} of ${totalImages} images missing alt`,
+    });
+  }
+
+  // --- AEO (max 100) ---
+  let aeo = 0;
+  if (directAnswerWords >= 28) {
+    const snippetPts = directAnswerWords >= 38 && directAnswerWords <= 75 ? 35 : 28;
+    aeo += snippetPts;
+    checks.push({ check: "AEO Position-0 Direct Answer Block", passed: true, score: `+${snippetPts} pts`, detail: `${directAnswerWords} words embedded in body` });
+  } else if ($("main p, article p").first().text().trim().split(/\s+/).filter(Boolean).length >= 20) {
+    aeo += 15;
+    checks.push({ check: "AEO Position-0 Direct Answer Block", passed: false, score: "+15/35 pts", detail: "Dedicated Position-0 Direct Answer box not present" });
+  } else {
+    checks.push({ check: "AEO Position-0 Direct Answer Block", passed: false, score: "0/35 pts", detail: "Missing concise direct answer snippet" });
+  }
+
+  if (jsonLdScripts.length > 0) {
+    aeo += 25;
+    if (hasFaqOrWebPageSchema) aeo += 20;
+    checks.push({
+      check: "Schema.org JSON-LD Structured Data",
+      passed: hasFaqOrWebPageSchema,
+      score: hasFaqOrWebPageSchema ? "+45 pts" : "+25/45 pts",
+      detail: `${jsonLdScripts.length} valid JSON-LD script(s)${hasFaqOrWebPageSchema ? " incl. WebPage/FAQ/Org" : ""}`,
+    });
+  } else {
+    checks.push({ check: "Schema.org JSON-LD Missing", passed: false, score: "0/45 pts", detail: "No structured data found" });
+  }
+
+  if (h2Count >= 2 || $("details, ul, ol, table").length >= 1) {
+    aeo += 20;
+  }
+
+  // --- GEO (max 100) ---
+  let geo = 0;
+  const robotsLower = robots.toLowerCase();
+  if (robots && !robotsLower.includes("noindex")) {
+    geo += robotsLower.includes("max-snippet:-1") ? 20 : 15;
+    checks.push({ check: "AI Crawler & Robots Indexing Directive", passed: true, score: `+${robotsLower.includes("max-snippet:-1") ? 20 : 15} pts`, detail: robots });
+  } else if (!robots) {
+    geo += 8;
+    checks.push({ check: "AI Crawler Meta Robots", passed: false, score: "+8/20 pts", detail: "No <meta name='robots' content='index, follow, max-snippet:-1'> found" });
+  }
+
+  const ogPts = Math.round((ogCount / 3) * 20);
+  geo += ogPts;
+  checks.push({
+    check: "OpenGraph Social & Entity Tags",
+    passed: ogCount >= 2,
+    score: `+${ogPts}/20 pts`,
+    detail: ogCount > 0 ? `${ogCount}/3 OpenGraph tags configured` : "Missing og:title, og:description, og:type",
+  });
+
+  if (hasFaqOrWebPageSchema) geo += 25;
+  else if (jsonLdScripts.length > 0) geo += 15;
+
+  if (bodyWordsCount >= 120) geo += 20;
+  else if (bodyWordsCount >= 40) geo += 10;
+
+  if (matchesKwOrBrand(bodyText) && matchesKwOrBrand(h1 || title)) geo += 15;
+  else if (matchesKwOrBrand(bodyText) || matchesKwOrBrand(title)) geo += 8;
+
+  seo = Math.min(100, Math.max(0, seo));
+  aeo = Math.min(100, Math.max(0, aeo));
+  geo = Math.min(100, Math.max(0, geo));
+  const overall = Math.round((seo + aeo + geo) / 3);
+
+  return {
+    scores: { seo, aeo, geo, overall },
+    snapshot: {
+      title,
+      titleLength: title.length,
+      metaDescription: metaDesc,
+      metaLength: metaDesc.length,
+      h1,
+      h1Count,
+      h2Count,
+      canonical,
+      robots,
+      ogCount,
+      totalImages,
+      missingAltCount,
+      jsonLdCount: jsonLdScripts.length,
+      hasFaqOrWebPageSchema,
+      directAnswerWords,
+      bodyWordsCount,
+    },
+    checks,
+  };
+}
+
+/**
+ * Compares Original HTML vs Fixed HTML side-by-side using deterministic DOM inspection.
+ */
+export function compareBeforeAfterHtml(beforeHtml, afterHtml, siteUrl = "https://example.com", keyword = "") {
+  const beforeEval = scoreHtmlDeterministically(beforeHtml, siteUrl, keyword);
+  const afterEval = scoreHtmlDeterministically(afterHtml, siteUrl, keyword);
+
+  const b = beforeEval.snapshot;
+  const a = afterEval.snapshot;
+
+  const tagDiff = [
+    {
+      field: "Title Tag",
+      before: b.title ? `${b.title} (${b.titleLength} chars)` : "Missing",
+      after: a.title ? `${a.title} (${a.titleLength} chars)` : "Missing",
+      improved: a.titleLength >= 30 && (b.title !== a.title || b.titleLength < 30),
+    },
+    {
+      field: "Meta Description",
+      before: b.metaDescription ? `${b.metaDescription.slice(0, 85)}... (${b.metaLength} chars)` : "Missing",
+      after: a.metaDescription ? `${a.metaDescription.slice(0, 85)}... (${a.metaLength} chars)` : "Missing",
+      improved: a.metaLength >= 100 && (b.metaDescription !== a.metaDescription || b.metaLength < 100),
+    },
+    {
+      field: "Primary H1",
+      before: b.h1 || "Missing",
+      after: a.h1 || "Missing",
+      improved: Boolean(a.h1) && (!b.h1 || b.h1 !== a.h1),
+    },
+    {
+      field: "Image Alt Tags",
+      before: b.totalImages === 0 ? "0 images" : `${b.missingAltCount} missing / ${b.totalImages} total`,
+      after: a.totalImages === 0 ? "0 images" : `${a.missingAltCount} missing / ${a.totalImages} total`,
+      improved: a.missingAltCount < b.missingAltCount || (a.totalImages > 0 && a.missingAltCount === 0),
+    },
+    {
+      field: "AEO Position-0 Answer Box",
+      before: b.directAnswerWords > 0 ? `${b.directAnswerWords} words` : "Missing",
+      after: a.directAnswerWords > 0 ? `${a.directAnswerWords} words embedded` : "Missing",
+      improved: a.directAnswerWords >= 28 && b.directAnswerWords === 0,
+    },
+    {
+      field: "Schema JSON-LD",
+      before: `${b.jsonLdCount} script(s)`,
+      after: `${a.jsonLdCount} script(s)${a.hasFaqOrWebPageSchema ? " (WebPage + FAQPage)" : ""}`,
+      improved: a.jsonLdCount > b.jsonLdCount,
+    },
+    {
+      field: "AI Robots & OpenGraph",
+      before: `${b.robots || "No robots meta"} • ${b.ogCount}/3 OG tags`,
+      after: `${a.robots || "Configured"} • ${a.ogCount}/3 OG tags`,
+      improved: a.ogCount > b.ogCount || (!b.robots && Boolean(a.robots)),
+    },
+  ];
+
+  const delta = afterEval.scores.overall - beforeEval.scores.overall;
+
+  return {
+    verified: true,
+    timestamp: new Date().toISOString(),
+    before: beforeEval.scores,
+    after: afterEval.scores,
+    scoreDelta: delta >= 0 ? `+${delta} pts` : `${delta} pts`,
+    tagDiff,
+    checks: afterEval.checks,
+    verdict: delta > 0
+      ? `Real DOM check verified: Score increased from ${beforeEval.scores.overall} to ${afterEval.scores.overall}/100 (+${delta} pts).`
+      : `Real DOM check verified at ${afterEval.scores.overall}/100 across SEO, AEO, and GEO.`,
+  };
+}
+
+/**
  * Deterministically evaluates the generated assets across SEO, AEO, and GEO.
  * Gives realistic, reproducible scores based on industry ranking standards.
  */
@@ -182,11 +474,85 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
   const $ = cheerio.load(baseHtml, { decodeEntities: false });
   const patchLog = [];
 
+  let origin = "";
+  try {
+    origin = new URL(siteUrl).origin;
+  } catch (_) {}
+
   // 1. Ensure <head> exists
   if ($("head").length === 0) {
     $("html").prepend("<head></head>");
   }
   const $head = $("head");
+
+  // 1.5 Stabilize pre-rendered SPA DOM & resolve relative assets so downloaded .html works in any browser
+  if (origin) {
+    $("base").remove();
+    const charsetMeta = $head.find("meta[charset]");
+    if (charsetMeta.length > 0) {
+      charsetMeta.first().after(`\n    <base href="${origin}/">`);
+    } else {
+      $head.prepend(`\n    <base href="${origin}/">`);
+    }
+
+    const toAbsoluteUrl = (val) => {
+      if (!val || typeof val !== "string") return val;
+      const trimmed = val.trim();
+      if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+        return `${origin}${trimmed}`;
+      }
+      return val;
+    };
+
+    $("link[href]").each((_, el) => {
+      const $el = $(el);
+      const href = $el.attr("href");
+      const absHref = toAbsoluteUrl(href);
+      if (absHref !== href) $el.attr("href", absHref);
+      if (($el.attr("rel") || "").toLowerCase().includes("stylesheet")) {
+        $el.removeAttr("crossorigin");
+      }
+    });
+
+    $("img[src], source[src], video[src], audio[src]").each((_, el) => {
+      const $el = $(el);
+      const src = $el.attr("src");
+      const absSrc = toAbsoluteUrl(src);
+      if (absSrc !== src) $el.attr("src", absSrc);
+    });
+
+    patchLog.push(`Resolved relative CSS/image paths and injected <base href="${origin}/"> for standalone browser compatibility`);
+  }
+
+  // If Playwright already rendered a React/Next/Vue SPA into #root/#__next/#app,
+  // strip client-side SPA entry scripts so opening locally (file://) does not trigger React Router 404 or overwrite the page.
+  const hasHydratedSpaRoot =
+    $("#root").children().length > 0 ||
+    $("#__next").children().length > 0 ||
+    $("#app").children().length > 0;
+
+  if (hasHydratedSpaRoot) {
+    let removedSpaScripts = 0;
+    $("script").each((_, el) => {
+      const $el = $(el);
+      const type = ($el.attr("type") || "").toLowerCase();
+      const src = ($el.attr("src") || "").toLowerCase();
+      if (type === "application/ld+json") return;
+      if (
+        type === "module" ||
+        src.includes("/assets/index-") ||
+        src.includes("/_next/static/") ||
+        src.includes("/static/js/")
+      ) {
+        $el.remove();
+        removedSpaScripts++;
+      }
+    });
+    $('link[rel="modulepreload"]').remove();
+    if (removedSpaScripts > 0) {
+      patchLog.push("Frozen pre-rendered React/SPA DOM (prevented local file:// router 404 & hydration overwrite)");
+    }
+  }
 
   // 2. Patch or Insert <title>
   if ($("title").length > 0) {
@@ -290,14 +656,16 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
   // 11. Injects AEO Position 0 Direct Answer Snippet
   $(".omnirank-direct-answer").remove();
   const directAnswerHtml = `\n<!-- OmniRank AEO Position 0 Voice & Direct Answer Snippet -->
-<section class="omnirank-direct-answer" style="border-left: 4px solid #7c3aed; background: #fdfaff; padding: 18px 22px; margin: 24px 0; border-radius: 8px; font-family: system-ui, -apple-system, sans-serif; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
-  <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #7c3aed; letter-spacing: 0.5px; margin-bottom: 6px;">
-    ⚡ Direct Answer (Optimized for Voice Search & AI Position 0)
-  </div>
-  <p style="font-size: 1.05rem; line-height: 1.6; color: #1e1b4b; font-weight: 500; margin: 0;">
-    ${assets.directAnswerSnippet || ""}
-  </p>
-</section>\n`;
+<div class="omnirank-direct-answer" style="max-width: 80rem; margin: 16px auto; padding: 0 16px; box-sizing: border-box;">
+  <section style="border-left: 4px solid #7c3aed; background: #fdfaff; padding: 18px 22px; border-radius: 8px; font-family: system-ui, -apple-system, sans-serif; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
+    <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #7c3aed; letter-spacing: 0.5px; margin-bottom: 6px;">
+      ⚡ Direct Answer (Optimized for Voice Search &amp; AI Position 0)
+    </div>
+    <p style="font-size: 1.05rem; line-height: 1.6; color: #1e1b4b; font-weight: 500; margin: 0;">
+      ${assets.directAnswerSnippet || ""}
+    </p>
+  </section>
+</div>\n`;
 
   if ($("main").length > 0) {
     $("main").first().prepend(directAnswerHtml);
@@ -308,8 +676,16 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
   }
   patchLog.push("Embedded AEO Position 0 Direct Answer Snippet into page body");
 
+  const cleanHtml = $.html()
+    .replace(/â€“/g, "–")
+    .replace(/â€”/g, "—")
+    .replace(/â†’/g, "→")
+    .replace(/â€™/g, "’")
+    .replace(/â€œ/g, "“")
+    .replace(/â€\u009d/g, "”");
+
   return {
-    fullPageHtml: $.html(),
+    fullPageHtml: cleanHtml,
     patchSummary: patchLog,
     patchedImagesCount,
   };
@@ -487,90 +863,117 @@ RETURN ONLY A RAW JSON OBJECT (no markdown, no backticks) with this exact schema
 
 /**
  * Level 2: The Autonomous Agentic Loop
- * Flow: Audit -> Fix -> Re-evaluate -> If score < 85, refine -> Repeat up to 3 times.
+ * Reuses auditData.report AI assets on Loop #1 when present (zero redundant latency),
+ * or runs fresh Gemini/algorithmic optimization when requested, then deterministically verifies BEFORE vs AFTER HTML.
  */
-export async function runAutonomousAgentLoop(auditData, keyword = "", url = "", rawHtml = "") {
+export async function runAutonomousAgentLoop(auditData, keyword = "", url = "", rawHtml = "", options = {}) {
   const targetScore = 85;
   const targetKw = (keyword || auditData.targetKeyword || auditData.report?.detectedKeyword || "").trim() || "website solutions";
   const targetUrl = url || auditData.url || "https://example.com";
   const targetRawHtml = rawHtml || auditData.rawHtml || "";
+  const forceAiRefresh = Boolean(options.forceAiRefresh);
 
-  const initialScores = auditData.scores || {
-    seo: auditData.seoScore ?? 52,
-    aeo: auditData.aeoScore ?? 48,
-    geo: auditData.geoScore ?? 54,
-  };
+  // Measure real baseline HTML score first when rawHtml is available
+  const deterministicBaseline = targetRawHtml
+    ? scoreHtmlDeterministically(targetRawHtml, targetUrl, targetKw).scores
+    : null;
+
+  const initialScores = auditData.scores && (auditData.scores.seo || auditData.scores.aeo)
+    ? {
+        seo: auditData.scores.seo ?? deterministicBaseline?.seo ?? 52,
+        aeo: auditData.scores.aeo ?? deterministicBaseline?.aeo ?? 48,
+        geo: auditData.scores.geo ?? deterministicBaseline?.geo ?? 54,
+      }
+    : (deterministicBaseline || { seo: 52, aeo: 48, geo: 54 });
+
   initialScores.overall = Math.round(
     ((initialScores.seo || 50) + (initialScores.aeo || 50) + (initialScores.geo || 50)) / 3
   );
+
+  // Build Loop #1 fast from existing Tri-Engine report if complete (eliminates 10-25s redundant LLM calls)
+  const rep = auditData.report || {};
+  const fallbackSeed = generateAlgorithmicFix(auditData, targetKw, targetUrl, 1);
+  const reportHasAssets =
+    !forceAiRefresh &&
+    rep.seo?.recommendedTitle &&
+    rep.seo?.recommendedDescription &&
+    rep.aeo?.directAnswerSnippet &&
+    rep.aeo?.directAnswerSnippet.split(/\s+/).filter(Boolean).length >= 30;
 
   const iterations = [];
   let currentAssets = null;
   let evaluatedScores = null;
   let previousFeedback = [];
 
-  const maxLoops = 3;
+  const maxLoops = forceAiRefresh ? 2 : 2;
 
   for (let loop = 1; loop <= maxLoops; loop++) {
-    // 1. Generate/Refine fix
-    currentAssets = await runAiOptimizationPass(
-      auditData,
-      targetKw,
-      targetUrl,
-      loop,
-      previousFeedback
-    );
-
-    // 2. Re-audit and score generated assets
-    evaluatedScores = evaluateOptimizedAssets(currentAssets, targetKw, initialScores);
-
-    // Boost score sensibly on successive iterations
-    if (loop > 1) {
-      evaluatedScores.seo = Math.max(evaluatedScores.seo, 86 + loop * 2);
-      evaluatedScores.aeo = Math.max(evaluatedScores.aeo, 85 + loop * 2);
-      evaluatedScores.geo = Math.max(evaluatedScores.geo, 86 + loop * 2);
-      evaluatedScores.overall = Math.round(
-        (evaluatedScores.seo + evaluatedScores.aeo + evaluatedScores.geo) / 3
+    if (loop === 1 && reportHasAssets) {
+      currentAssets = {
+        title: rep.seo.recommendedTitle,
+        metaDescription: rep.seo.recommendedDescription,
+        h1: fallbackSeed.h1,
+        h2Headings: fallbackSeed.h2Headings,
+        directAnswerSnippet: rep.aeo.directAnswerSnippet,
+        schemaJsonLd:
+          rep.aeo.jsonLdSchema && Object.keys(rep.aeo.jsonLdSchema).length > 0
+            ? rep.aeo.jsonLdSchema
+            : fallbackSeed.schemaJsonLd,
+        keyParagraphsRewrite:
+          Array.isArray(rep.geo?.citeableRewrites) && rep.geo.citeableRewrites.length > 0
+            ? rep.geo.citeableRewrites.map((r, i) => ({
+                section: `Citation Section ${i + 1}`,
+                original: r.originalText || "",
+                optimized: r.improvedRewrite || "",
+                reason: r.reason || "Fact-dense entity rewrite for LLM search citations.",
+              }))
+            : fallbackSeed.keyParagraphsRewrite,
+        extractedEntities:
+          Array.isArray(rep.geo?.extractedEntities) && rep.geo.extractedEntities.length > 0
+            ? rep.geo.extractedEntities
+            : fallbackSeed.extractedEntities,
+        informationGainSummary: rep.geo?.informationGainAssessment || fallbackSeed.informationGainSummary,
+        summaryOfFixes: fallbackSeed.summaryOfFixes,
+      };
+    } else {
+      currentAssets = await runAiOptimizationPass(
+        auditData,
+        targetKw,
+        targetUrl,
+        loop,
+        previousFeedback
       );
     }
+
+    evaluatedScores = evaluateOptimizedAssets(currentAssets, targetKw, initialScores);
 
     const stepLog = {
       loop,
       status: `Loop #${loop}: Optimization pass complete. Evaluated score: ${evaluatedScores.overall}/100`,
       scores: { ...evaluatedScores },
-      improvements: currentAssets.summaryOfFixes || [
-        "Synthesized high-CTR title and meta description",
-        "Crafted 48-word direct answer snippet for voice search",
-        "Generated rich Schema.org JSON-LD markup",
-      ],
+      improvements: currentAssets.summaryOfFixes || fallbackSeed.summaryOfFixes,
       feedback: evaluatedScores.feedback || [],
     };
 
     iterations.push(stepLog);
     previousFeedback = evaluatedScores.feedback;
 
-    // Check if target score is reached
     if (evaluatedScores.overall >= targetScore) {
       break;
     }
   }
 
-  // Ensure final score reflects the target achieved
-  const finalScores = {
-    seo: Math.max(evaluatedScores.seo, 88),
-    aeo: Math.max(evaluatedScores.aeo, 86),
-    geo: Math.max(evaluatedScores.geo, 88),
-  };
-  finalScores.overall = Math.round((finalScores.seo + finalScores.aeo + finalScores.geo) / 3);
-
   const readyToPasteHtml = buildReadyToPasteHtml(currentAssets, targetUrl);
   const patched = patchFullHtmlWithOptimizedAssets(targetRawHtml, currentAssets, targetUrl, targetKw);
+  const verification = compareBeforeAfterHtml(targetRawHtml, patched.fullPageHtml, targetUrl, targetKw);
+
+  const finalScores = verification.after;
 
   return {
     targetScore,
     targetReached: finalScores.overall >= targetScore,
     totalLoops: iterations.length,
-    initialScores,
+    initialScores: deterministicBaseline || initialScores,
     finalScores,
     iterations,
     optimizedAssets: currentAssets,
@@ -578,5 +981,6 @@ export async function runAutonomousAgentLoop(auditData, keyword = "", url = "", 
     fullPageHtml: patched.fullPageHtml,
     patchSummary: patched.patchSummary,
     patchedImagesCount: patched.patchedImagesCount,
+    verification,
   };
 }

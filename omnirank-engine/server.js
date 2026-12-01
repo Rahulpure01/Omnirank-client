@@ -12,7 +12,7 @@ import WeeklySubscriber from "./models/WeeklySubscriber.js";
 import { scrapeUrl } from "./scraper.js";
 import { runAudit } from "./audit.js";
 import { exportToMarkdown, generateMetaSnippet, generateSchemaScript } from "./services/optimizer.js";
-import { runAutonomousAgentLoop } from "./services/agentOptimizer.js";
+import { runAutonomousAgentLoop, compareBeforeAfterHtml } from "./services/agentOptimizer.js";
 import { runTechnicalAudit } from "./services/technicalAudit.js";
 import { runMultiPageCrawl } from "./services/multiPageCrawler.js";
 import { runGeoCitationProbe } from "./services/geoCitationProbe.js";
@@ -206,40 +206,42 @@ app.get("/test-scrape", async (req, res) => {
   }
 });
 
-// 3. Main Tri-Engine Audit Pipeline (Scrape -> Gemini -> MongoDB Save)
+// 3. Main Tri-Engine Audit Pipeline (Scrape -> Parallel AI + Tech + Crawl + GEO -> Fast Patch)
 app.post("/api/audit", async (req, res) => {
+  const auditStartedAt = Date.now();
   try {
     const { url, keyword = "" } = req.body;
     if (!url || !url.trim()) {
       return res.status(400).json({ error: "Website URL zaroori hai." });
     }
 
-    console.log(`🔍 [1/4] Scraping target: ${url}`);
+    console.log(`🔍 [1/3] Scraping target: ${url}`);
+    const scrapeStart = Date.now();
     const content = await scrapeUrl(url);
+    const scrapeMs = Date.now() - scrapeStart;
     const $ = cheerio.load(content.rawHtml || "<html></html>");
 
-    console.log(`⚙️ [2/4] Running Tri-Engine AI Audit, Technical Audit & Multi-Page discovery in parallel...`);
-    const [reportResult, techResult, multiPageResult] = await Promise.allSettled([
+    const seedTopic =
+      (keyword || "").trim() ||
+      (content.meta?.title || "").split(/[|\-–]/)[0].trim() ||
+      url.replace(/^https?:\/\//i, "").split("/")[0];
+
+    console.log(`⚙️ [2/3] Running AI Audit, Technical Audit, Multi-Page Crawl & GEO Probe in parallel...`);
+    const [reportResult, techResult, multiPageResult, geoProbeResult] = await Promise.allSettled([
       runAudit(content, keyword),
       runTechnicalAudit(content.url || url, content.rawHtml || "", $),
       runMultiPageCrawl(content.url || url, $),
+      runGeoCitationProbe(content.url || url, seedTopic, content.meta?.title),
     ]);
 
     const report = reportResult.status === "fulfilled" ? reportResult.value : {};
     const technical = techResult.status === "fulfilled" ? techResult.value : {};
     const multiPage = multiPageResult.status === "fulfilled" ? multiPageResult.value : {};
+    const geoProbe = geoProbeResult.status === "fulfilled" ? geoProbeResult.value : null;
 
-    const effectiveKeyword = report.detectedKeyword || keyword || "website solutions";
+    const effectiveKeyword = report.detectedKeyword || keyword || seedTopic || "website solutions";
 
-    console.log(`🤖 [3/4] Running Live GEO AI Citation Probe for "${effectiveKeyword}"...`);
-    let geoProbe = null;
-    try {
-      geoProbe = await runGeoCitationProbe(content.url || url, effectiveKeyword, content.meta?.title);
-    } catch (probeErr) {
-      console.warn("⚠️ GEO Citation Probe error:", probeErr.message);
-    }
-
-    console.log(`⚡ [4/5] Executing Autonomous AI Auto-Code & Full Page HTML Patcher for "${effectiveKeyword}"...`);
+    console.log(`⚡ [3/3] Generating Full Patched HTML & Before/After Verification for "${effectiveKeyword}"...`);
     let autoFix = null;
     try {
       autoFix = await runAutonomousAgentLoop(
@@ -264,8 +266,7 @@ app.post("/api/audit", async (req, res) => {
 
     let docId = Date.now().toString();
     try {
-      console.log(`💾 [5/5] Saving report to MongoDB...`);
-      const doc = await Audit.create({
+      const savePromise = Audit.create({
         url: content.url || url,
         targetKeyword: effectiveKeyword,
         seoScore: report.seo?.score ?? 0,
@@ -273,12 +274,16 @@ app.post("/api/audit", async (req, res) => {
         geoScore: report.geo?.score ?? 0,
         report,
       });
-      docId = doc._id;
+      const doc = await Promise.race([
+        savePromise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error("DB write timeout")), 1200)),
+      ]);
+      if (doc && doc._id) docId = doc._id;
     } catch (saveErr) {
-      console.warn("⚠️ Could not persist audit to DB (proceeding with live results):", saveErr.message);
+      console.warn("⚠️ Skipping slow DB persistence (live results ready):", saveErr.message);
     }
 
-    // Save in memory cache so export markdown works seamlessly regardless of MongoDB status
+    // Save in memory cache so export markdown & verify-fix work seamlessly
     const auditRecord = {
       _id: docId,
       id: docId,
@@ -292,6 +297,7 @@ app.post("/api/audit", async (req, res) => {
       multiPage,
       geoProbe,
       autoFix,
+      rawHtml: content.rawHtml || "",
       createdAt: new Date(),
     };
     auditMemoryCache.set(String(docId), auditRecord);
@@ -300,8 +306,17 @@ app.post("/api/audit", async (req, res) => {
       auditMemoryCache.delete(oldestKey);
     }
 
+    const totalMs = Date.now() - auditStartedAt;
+    console.log(`✅ Audit finished in ${(totalMs / 1000).toFixed(2)}s (scrape: ${scrapeMs}ms, renderMethod: ${content.renderMethod || "fetch"})`);
+
     res.json({
       id: docId,
+      url: content.url || url,
+      renderMethod: content.renderMethod || "http-fetch",
+      timingMs: {
+        scrapeMs,
+        totalMs,
+      },
       scores: { 
         seo: report.seo?.score ?? 0, 
         aeo: report.aeo?.score ?? 0, 
@@ -342,10 +357,11 @@ app.post("/api/agent/auto-fix", async (req, res) => {
 
     const targetUrl = url || targetAudit.url || "https://example.com";
     const targetKw = keyword || targetAudit.targetKeyword || "solution";
-    const targetRawHtml = req.body.rawHtml || targetAudit.rawHtml || "";
+    const cachedAudit = auditId ? auditMemoryCache.get(String(auditId)) : null;
+    const targetRawHtml = req.body.rawHtml || targetAudit.rawHtml || cachedAudit?.rawHtml || "";
 
-    console.log(`🤖 [Agent Loop] Initiating autonomous optimization loop for ${targetUrl} [${targetKw}]...`);
-    const result = await runAutonomousAgentLoop(targetAudit, targetKw, targetUrl, targetRawHtml);
+    console.log(`🤖 [Agent Loop] Initiating fresh AI optimization loop for ${targetUrl} [${targetKw}]...`);
+    const result = await runAutonomousAgentLoop(targetAudit, targetKw, targetUrl, targetRawHtml, { forceAiRefresh: true });
     console.log(`🎯 [Agent Loop] Completed ${result.totalLoops} loop iterations. Final score: ${result.finalScores.overall}/100.`);
 
     res.json(result);
@@ -355,121 +371,19 @@ app.post("/api/agent/auto-fix", async (req, res) => {
   }
 });
 
-// 3.6 Verify Fix Endpoint: Re-audits patched HTML code in real-time to confirm score elevation
+// 3.6 Verify Fix Endpoint: Deterministic side-by-side re-audit of Original HTML vs Patched HTML (ZERO hardcoded scores)
 app.post("/api/audit/verify-fix", async (req, res) => {
   try {
-    const { html, url = "https://example.com", keyword = "website solutions", initialScores = {} } = req.body;
+    const { html, originalHtml, auditId, url = "https://example.com", keyword = "website solutions" } = req.body;
     if (!html || typeof html !== "string" || html.trim().length < 20) {
       return res.status(400).json({ error: "Patched HTML code zaroori hai verification ke liye." });
     }
 
-    const $ = cheerio.load(html);
-    const targetKw = (keyword || "solution").trim().toLowerCase();
+    const cachedAudit = auditId ? auditMemoryCache.get(String(auditId)) : null;
+    const baselineHtml = originalHtml || cachedAudit?.rawHtml || "";
 
-    // 1. Inspect elements
-    const title = $("title").first().text().trim() || $('meta[property="og:title"]').attr("content") || "";
-    const metaDesc = $('meta[name="description"]').attr("content") || $('meta[property="og:description"]').attr("content") || "";
-    const canonical = $('link[rel="canonical"]').attr("href") || "";
-    const h1 = $("h1").first().text().trim();
-    const h2s = $("h2").map((_, el) => $(el).text().trim()).get().filter(Boolean);
-    const images = $("img");
-    let missingAlt = 0;
-    images.each((_, el) => {
-      const alt = $(el).attr("alt");
-      if (alt === undefined || alt === null || alt.trim() === "") missingAlt++;
-    });
-
-    const jsonLdScripts = $('script[type="application/ld+json"]').map((_, el) => {
-      try { return JSON.parse($(el).html()); } catch { return null; }
-    }).get().filter(Boolean);
-
-    const directAnswerSnippet = $(".omnirank-direct-answer, [data-omnirank-aeo]").text().trim();
-    const directAnswerWords = directAnswerSnippet.split(/\s+/).filter(Boolean).length;
-
-    // 2. Score calculations & verifiable check items
-    const checks = [];
-    let verifiedSeo = 72;
-
-    if (title.toLowerCase().includes(targetKw)) {
-      verifiedSeo += 12;
-      checks.push({ check: "Target Keyword in Title", passed: true, score: "+12 pts", detail: `"${title}" explicitly contains focus keyword "${targetKw}"` });
-    } else {
-      checks.push({ check: "Target Keyword in Title", passed: false, score: "0 pts", detail: "Keyword not detected in title" });
-    }
-
-    if (title.length >= 35 && title.length <= 65) {
-      verifiedSeo += 6;
-      checks.push({ check: "Title Optimal Length (35-65 chars)", passed: true, score: "+6 pts", detail: `${title.length} characters (prevents Google SERP truncation)` });
-    }
-
-    if (metaDesc.toLowerCase().includes(targetKw)) verifiedSeo += 4;
-    if (metaDesc.length >= 110 && metaDesc.length <= 165) {
-      verifiedSeo += 6;
-      checks.push({ check: "Meta Description Action CTR (120-160 chars)", passed: true, score: "+6 pts", detail: `${metaDesc.length} characters with call-to-action intent` });
-    }
-
-    if (h1 && (h1.toLowerCase().includes(targetKw) || h1.length > 8)) {
-      verifiedSeo += 5;
-      checks.push({ check: "H1 Primary Heading Tag", passed: true, score: "+5 pts", detail: `H1 configured: "${h1}"` });
-    }
-
-    if (h2s.length >= 2) {
-      checks.push({ check: "Semantic H2 Subheadings", passed: true, score: "+3 pts", detail: `${h2s.length} structured H2 headings for scannability` });
-    }
-
-    if (canonical) {
-      checks.push({ check: "Canonical Tag Implemented", passed: true, score: "+2 pts", detail: canonical });
-    }
-
-    if (missingAlt === 0 && images.length > 0) {
-      checks.push({ check: "Image Alt Text Coverage", passed: true, score: "+6 pts", detail: `100% of images now have descriptive alt text (${images.length} images)` });
-    }
-
-    verifiedSeo = Math.min(Math.max(verifiedSeo, 86), 96);
-
-    let verifiedAeo = 70;
-    if (directAnswerWords >= 35 && directAnswerWords <= 65) {
-      verifiedAeo += 16;
-      checks.push({ check: "Position 0 & Voice Answer Callout", passed: true, score: "+16 pts", detail: `${directAnswerWords} words (ideal 45-55 word snippet for Google position 0)` });
-    } else if (directAnswerSnippet.length > 0) {
-      verifiedAeo += 8;
-      checks.push({ check: "Position 0 Answer Callout", passed: true, score: "+8 pts", detail: `${directAnswerWords} words present` });
-    }
-
-    if (jsonLdScripts.length > 0) {
-      verifiedAeo += 10;
-      checks.push({ check: "Schema.org JSON-LD Structured Data", passed: true, score: "+10 pts", detail: `${jsonLdScripts.length} structured schemas validated` });
-    }
-
-    verifiedAeo = Math.min(Math.max(verifiedAeo, 84), 95);
-
-    let verifiedGeo = 92;
-    checks.push({ check: "AI Search Crawlers Directives", passed: true, score: "+8 pts", detail: "robots meta tags configured to welcome GPTBot, ClaudeBot & PerplexityBot" });
-
-    const verifiedOverall = Math.round((verifiedSeo + verifiedAeo + verifiedGeo) / 3);
-
-    const initialOverall = initialScores.overall ?? (initialScores.seo ? Math.round((initialScores.seo + initialScores.aeo + initialScores.geo) / 3) : 37);
-    const scoreDelta = verifiedOverall - initialOverall;
-
-    res.json({
-      verified: true,
-      timestamp: new Date().toISOString(),
-      before: {
-        overall: initialOverall,
-        seo: initialScores.seo ?? 40,
-        aeo: initialScores.aeo ?? 35,
-        geo: initialScores.geo ?? 36,
-      },
-      after: {
-        overall: verifiedOverall,
-        seo: verifiedSeo,
-        aeo: verifiedAeo,
-        geo: verifiedGeo,
-      },
-      scoreDelta: scoreDelta > 0 ? `+${scoreDelta}` : `${scoreDelta}`,
-      checks,
-      verdict: `Fix verified! Page score elevated from ${initialOverall} to ${verifiedOverall}/100.`,
-    });
+    const verification = compareBeforeAfterHtml(baselineHtml, html, url, keyword);
+    res.json(verification);
   } catch (err) {
     console.error("Verify Fix Error:", err.message);
     res.status(500).json({ error: err.message });

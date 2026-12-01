@@ -65,56 +65,16 @@ function findChromePath() {
   return undefined;
 }
 
-/**
- * Intelligent HTML extractor:
- * 1. Pehle fast fetch se static page try karta hai.
- * 2. Agar page React/Vite/SPA hai (body text < 300 chars ya <div id="root">),
- *    to Playwright headless browser launch karke JavaScript execute karta hai aur
- *    pura rendered DOM wapas deta hai.
- */
-export async function getHtml(url) {
-  let rawFetchHtml = "";
+// Reuse a single warm browser instance across requests to avoid 3-5s cold launches
+let sharedBrowserPromise = null;
 
-  // 1. Fast tareeka (Standard HTTP fetch)
-  try {
-    const res = await fetch(url, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      },
-      signal: AbortSignal.timeout(10000),
-    });
-
-    if (res.ok) {
-      rawFetchHtml = await res.text();
-      const $ = cheerio.load(rawFetchHtml);
-      $("script,style,noscript").remove();
-
-      // Agar body mein 300 se zyada characters ka content hai aur koi empty root nahi hai
-      const isReactEmpty = rawFetchHtml.includes('id="root"') && $("body").text().trim().length < 200;
-      if ($("body").text().trim().length > 300 && !isReactEmpty) {
-        return { html: rawFetchHtml, method: "fast-fetch" };
-      }
-    }
-  } catch (err) {
-    console.warn(`[getHtml] Fast fetch notice for ${url}:`, err.message);
-  }
-
-  // 2. React / Vite / Client-rendered site: Browser chala kar JavaScript execute karo
-  let playwright;
-  try {
-    playwright = await import("playwright");
-  } catch (_) {
-    // Playwright locally installed nahi hai abhi
-    return {
-      html: rawFetchHtml || `<!DOCTYPE html><html><head><title>${url}</title></head><body></body></html>`,
-      method: "fetch-fallback",
-    };
-  }
-
-  const chromium = playwright.chromium || playwright.default?.chromium;
-  if (!chromium) {
-    return { html: rawFetchHtml, method: "fetch-fallback" };
+async function getSharedBrowser(chromium) {
+  if (sharedBrowserPromise) {
+    try {
+      const existing = await sharedBrowserPromise;
+      if (existing && existing.isConnected()) return existing;
+    } catch (_) {}
+    sharedBrowserPromise = null;
   }
 
   const chromePath = findChromePath();
@@ -134,15 +94,74 @@ export async function getHtml(url) {
     launchOptions.executablePath = chromePath;
   }
 
-  let browser = null;
+  sharedBrowserPromise = chromium.launch(launchOptions).catch((err) => {
+    sharedBrowserPromise = null;
+    throw err;
+  });
+
+  return sharedBrowserPromise;
+}
+
+/**
+ * Intelligent HTML extractor:
+ * 1. Pehle fast fetch se static page try karta hai (4s max).
+ * 2. Agar page React/Vite/SPA hai (body text < 300 chars ya <div id="root">),
+ *    to warm Playwright browser page open karke JavaScript execute karta hai.
+ */
+export async function getHtml(url) {
+  let rawFetchHtml = "";
+
+  // 1. Fast tareeka (Standard HTTP fetch)
   try {
-    console.log(`🌐 [Playwright] Launching browser to render React DOM on: ${url}`);
-    browser = await chromium.launch(launchOptions);
-    const page = await browser.newPage({
-      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      },
+      signal: AbortSignal.timeout(4000),
     });
 
-    // Abort heavy media, fonts, and images to save memory and speed up
+    if (res.ok) {
+      rawFetchHtml = await res.text();
+      const $ = cheerio.load(rawFetchHtml);
+      $("script,style,noscript").remove();
+
+      const isReactEmpty = rawFetchHtml.includes('id="root"') && $("body").text().trim().length < 200;
+      if ($("body").text().trim().length > 300 && !isReactEmpty) {
+        return { html: rawFetchHtml, method: "fast-fetch" };
+      }
+    }
+  } catch (err) {
+    console.warn(`[getHtml] Fast fetch notice for ${url}:`, err.message);
+  }
+
+  // 2. React / Vite / Client-rendered site: Warm browser mein fast DOM hydration
+  let playwright;
+  try {
+    playwright = await import("playwright");
+  } catch (_) {
+    return {
+      html: rawFetchHtml || `<!DOCTYPE html><html><head><title>${url}</title></head><body></body></html>`,
+      method: "fetch-fallback",
+    };
+  }
+
+  const chromium = playwright.chromium || playwright.default?.chromium;
+  if (!chromium) {
+    return { html: rawFetchHtml, method: "fetch-fallback" };
+  }
+
+  let context = null;
+  try {
+    console.log(`🌐 [Playwright] Rendering React/SPA DOM on: ${url}`);
+    const browser = await getSharedBrowser(chromium);
+    context = await browser.newContext({
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+      viewport: { width: 1280, height: 800 },
+    });
+    const page = await context.newPage();
+
+    // Abort heavy media, fonts, images & analytics trackers to render 5x faster
     await page.route("**/*", (route) => {
       const type = route.request().resourceType();
       if (["image", "media", "font"].includes(type)) {
@@ -151,15 +170,15 @@ export async function getHtml(url) {
       return route.continue();
     });
 
-    await page.goto(url, { waitUntil: "networkidle", timeout: 20000 }).catch(async () => {
-      await page.waitForLoadState("domcontentloaded", { timeout: 5000 }).catch(() => {});
-    });
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 8000 });
 
-    // React #root mount hone tak 3.5s wait
+    // Wait briefly for React #root / #__next / #app to mount rendered content
     await page.waitForFunction(() => {
       const el = document.querySelector("#root, #__next, #app, main, article") || document.body;
-      return el && el.innerText && el.innerText.trim().length > 30;
-    }, { timeout: 3500 }).catch(() => {});
+      return el && el.innerText && el.innerText.trim().length > 60;
+    }, { timeout: 2500 }).catch(() => {});
+
+    await page.waitForTimeout(100).catch(() => {});
 
     const renderedHtml = await page.content();
     console.log(`✅ [Playwright] Extracted rendered HTML (${renderedHtml.length} bytes)`);
@@ -168,8 +187,8 @@ export async function getHtml(url) {
     console.warn(`⚠️ [Playwright] Browser rendering error for ${url}: ${err.message}`);
     return { html: rawFetchHtml, method: "fetch-after-browser-error" };
   } finally {
-    if (browser) {
-      try { await browser.close(); } catch (_) {}
+    if (context) {
+      try { await context.close(); } catch (_) {}
     }
   }
 }
