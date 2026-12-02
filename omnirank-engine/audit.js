@@ -138,22 +138,16 @@ RETURN ONLY A VALID RAW JSON OBJECT (no markdown, no backticks, no wrap text) wi
       const rawText = cleanJsonText(response.text);
       const parsed = JSON.parse(rawText);
 
-      // Anchor AI scores with real deterministic DOM score so repeat runs stay stable & honest
+      // Anchor AI scores strictly to deterministic DOM evaluation so scores are 100% consistent across top cards & Before/After proof
       if (content.rawHtml) {
         const domEval = scoreHtmlDeterministically(
           content.rawHtml,
           url || content.url || "",
           parsed.detectedKeyword || kw
         );
-        if (parsed.seo && typeof parsed.seo.score === "number") {
-          parsed.seo.score = Math.round(parsed.seo.score * 0.4 + domEval.scores.seo * 0.6);
-        }
-        if (parsed.aeo && typeof parsed.aeo.score === "number") {
-          parsed.aeo.score = Math.round(parsed.aeo.score * 0.4 + domEval.scores.aeo * 0.6);
-        }
-        if (parsed.geo && typeof parsed.geo.score === "number") {
-          parsed.geo.score = Math.round(parsed.geo.score * 0.4 + domEval.scores.geo * 0.6);
-        }
+        if (parsed.seo) parsed.seo.score = domEval.scores.seo;
+        if (parsed.aeo) parsed.aeo.score = domEval.scores.aeo;
+        if (parsed.geo) parsed.geo.score = domEval.scores.geo;
       }
 
       console.log(`✅ [Audit] Successfully generated report using ${model}`);
