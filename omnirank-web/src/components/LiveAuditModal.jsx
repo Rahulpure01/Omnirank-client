@@ -138,6 +138,47 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
     }
   };
 
+  // Audit an uploaded local .html file directly (verify downloaded/edited HTML before deploying live)
+  const handleUploadLocalHtmlAudit = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+
+    setLoading(true);
+    setError(null);
+    setAuditData(null);
+    setFixResult(null);
+    setFixError(null);
+
+    try {
+      const htmlText = await file.text();
+      const res = await fetch(`${API_BASE_URL}/api/audit/html`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          html: htmlText,
+          filename: file.name,
+          url: url.trim(),
+        }),
+      });
+
+      const data = await parseJsonSafe(res, 'Local HTML audit returned unexpected response');
+      if (!res.ok) {
+        throw new Error(data.error || 'Local HTML audit failed.');
+      }
+
+      setAuditData(data);
+      if (data.autoFix) {
+        setFixResult(data.autoFix);
+        setActiveTab('autofix');
+      }
+    } catch (err) {
+      setError(err.message || 'Could not audit uploaded HTML file.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleDownloadPdf = (e) => {
     if (e) e.preventDefault();
     if (!auditData) return;
@@ -672,7 +713,7 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                 />
               </div>
 
-              <div className="w-full sm:w-auto">
+              <div className="w-full sm:w-auto flex items-center gap-2">
                 <button
                   type="submit"
                   disabled={loading}
@@ -681,6 +722,21 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                   {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4 text-purple-400" />}
                   <span>{loading ? 'Auditing Whole Site...' : 'Audit Website'}</span>
                 </button>
+
+                <label
+                  title="Upload a local or downloaded .html file to verify its score before deploying"
+                  className="py-2.5 px-3.5 rounded-xl bg-white hover:bg-purple-50 border border-neutral-200 hover:border-purple-300 text-neutral-700 font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap shadow-2xs"
+                >
+                  <FileCode className="w-3.5 h-3.5 text-purple-600" />
+                  <span>Test .HTML</span>
+                  <input
+                    type="file"
+                    accept=".html,.htm"
+                    onChange={handleUploadLocalHtmlAudit}
+                    disabled={loading}
+                    className="hidden"
+                  />
+                </label>
               </div>
             </div>
           </form>
@@ -1257,11 +1313,14 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                       {/* SUB-TAB: READY-TO-PASTE HTML SNIPPET */}
                       {fixSubTab === 'code' && (
                         <div className="space-y-3">
+                          <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200/80 text-[11px] text-blue-950">
+                            <strong>React / WordPress / Next.js ke liye sirf ye chhota Snippet (~2 KB) kaafi hai!</strong> Poori website ki <code>.html</code> file sirf static HTML sites aur local browser preview ke liye hoti hai.
+                          </div>
                           <div className="p-3.5 bg-neutral-950 text-neutral-100 rounded-xl font-mono text-xs overflow-x-auto max-h-80 border border-neutral-800">
                             <pre>{fixResult.readyToPasteHtml}</pre>
                           </div>
                           <p className="text-[11px] text-neutral-500">
-                            💡 Copy this single snippet and paste it directly into your website's <code>&lt;head&gt;</code> and top of <code>&lt;body&gt;</code>.
+                            💡 Copy this compact snippet into your <code>&lt;head&gt;</code> and below your Hero section (no need to replace your entire site).
                           </p>
                         </div>
                       )}

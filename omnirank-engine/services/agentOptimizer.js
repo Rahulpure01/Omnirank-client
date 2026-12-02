@@ -488,6 +488,42 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
   }
   const $head = $("head");
 
+  // 1.2 Unwrap Slider Revolution (<sr7-module> / <rs-module>) hero images trapped inside <noscript>
+  // so hero banners render visibly instead of appearing as a blank grey box in offline/standalone .html files
+  if ($("sr7-module").length > 0) {
+    let unwrappedHero = false;
+    $("sr7-module sr7-bg").each((_, el) => {
+      const $bg = $(el);
+      const noscriptRaw = $bg.find("noscript").html() || $bg.find("noscript").text() || "";
+      if (noscriptRaw && noscriptRaw.includes("<img")) {
+        $bg.html(noscriptRaw);
+        unwrappedHero = true;
+      } else if ($bg.find("img").length === 0) {
+        const listImg = $bg.closest("sr7-module").find("image_lists img").first();
+        const fallbackSrc = listImg.attr("src") || listImg.attr("data-src") || "";
+        if (fallbackSrc) {
+          $bg.html(`<img src="${fallbackSrc}" alt="${kw} hero banner">`);
+          unwrappedHero = true;
+        }
+      }
+    });
+
+    if (unwrappedHero) {
+      // Remove sr7 runtime scripts that hide slides behind opacity:0/ajax on file://
+      $('script[src*="revslider"], script[id*="sr7"], script[id*="tp-tools"]').remove();
+      $("#omnirank-slider-fallback").remove();
+      $head.append(`\n  <style id="omnirank-slider-fallback">
+    sr7-module { position: relative !important; display: block !important; overflow: hidden !important; width: 100% !important; min-height: 460px !important; max-height: 600px !important; background: #0f172a !important; }
+    sr7-module sr7-content, sr7-module sr7-slide:first-of-type, sr7-module sr7-bg { display: block !important; opacity: 1 !important; visibility: visible !important; position: relative !important; width: 100% !important; height: 100% !important; }
+    sr7-module sr7-bg img { display: block !important; width: 100% !important; height: 500px !important; object-fit: cover !important; opacity: 1 !important; visibility: visible !important; }
+    sr7-module sr7-slide:not(:first-of-type) { display: none !important; }
+    sr7-module sr7-slide:first-of-type sr7-txt { display: block !important; opacity: 1 !important; visibility: visible !important; position: absolute !important; left: 8% !important; bottom: 24% !important; z-index: 10 !important; color: #ffffff !important; text-shadow: 0 2px 14px rgba(0,0,0,0.8) !important; font-size: clamp(1.4rem, 3vw, 2.4rem) !important; font-weight: 700 !important; max-width: 720px !important; }
+    sr7-module sr7-slide:first-of-type sr7-txt:last-of-type { bottom: 12% !important; font-size: 0.95rem !important; background: #dc2626 !important; padding: 10px 22px !important; border-radius: 6px !important; width: fit-content !important; }
+  </style>\n`);
+      patchLog.push("Unwrapped Slider Revolution hero background image so full-width banner renders cleanly");
+    }
+  }
+
   // 1.5 Stabilize pre-rendered SPA DOM & resolve relative/protocol-relative (//) & lazy-loaded assets
   if (origin) {
     $("base").remove();

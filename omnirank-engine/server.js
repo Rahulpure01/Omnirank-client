@@ -12,7 +12,7 @@ import WeeklySubscriber from "./models/WeeklySubscriber.js";
 import { scrapeUrl } from "./scraper.js";
 import { runAudit } from "./audit.js";
 import { exportToMarkdown, generateMetaSnippet, generateSchemaScript } from "./services/optimizer.js";
-import { runAutonomousAgentLoop, compareBeforeAfterHtml } from "./services/agentOptimizer.js";
+import { runAutonomousAgentLoop, compareBeforeAfterHtml, scoreHtmlDeterministically } from "./services/agentOptimizer.js";
 import { runTechnicalAudit } from "./services/technicalAudit.js";
 import { runMultiPageCrawl } from "./services/multiPageCrawler.js";
 import { runGeoCitationProbe } from "./services/geoCitationProbe.js";
@@ -333,6 +333,115 @@ app.post("/api/audit", async (req, res) => {
   } catch (e) {
     console.error("Audit Route Error:", e.message);
     res.status(500).json({ error: e.message });
+  }
+});
+
+// 3.1 Audit a local/uploaded .html file directly (allows verifying downloaded/fixed HTML before live deployment)
+app.post("/api/audit/html", async (req, res) => {
+  const startedAt = Date.now();
+  try {
+    const { html, filename = "local-page.html", url = "" } = req.body;
+    if (!html || typeof html !== "string" || html.trim().length < 30) {
+      return res.status(400).json({ error: "Valid HTML file content zaroori hai." });
+    }
+
+    const $ = cheerio.load(html);
+    const canonicalHref = $('link[rel="canonical"]').attr("href") || $('meta[property="og:url"]').attr("content") || url || "https://local-preview.html";
+    const title = $("title").first().text().trim() || $('meta[property="og:title"]').attr("content") || filename;
+    const description = $('meta[name="description"]').attr("content") || $('meta[property="og:description"]').attr("content") || "";
+
+    const meta = {
+      title,
+      description,
+      canonical: canonicalHref,
+      h1Count: $("h1").length,
+      headings: $("h1,h2,h3,h4").map((_, el) => ({
+        level: el.tagName.toUpperCase(),
+        text: $(el).text().trim(),
+      })).get().filter((h) => h.text.length > 0).slice(0, 25),
+      jsonLd: $('script[type="application/ld+json"]').map((_, el) => {
+        try { return JSON.parse($(el).html()); } catch { return null; }
+      }).get().filter(Boolean).slice(0, 5),
+      isSpaHydrated: true,
+    };
+
+    const $clone = cheerio.load(html);
+    $clone("script,style,nav,footer,header,svg,noscript,iframe").remove();
+    const body = $clone("body").text().replace(/\s+/g, " ").trim().slice(0, 9000) || `${title}. ${description}`;
+
+    const content = {
+      meta,
+      body,
+      url: canonicalHref,
+      rawHtml: html,
+      renderMethod: "local-html-upload",
+    };
+
+    const report = await runAudit(content, "");
+    const effectiveKeyword = report.detectedKeyword || title.split(/[|\-–]/)[0].trim() || "website solutions";
+    const domEval = scoreHtmlDeterministically(html, canonicalHref, effectiveKeyword);
+
+    const autoFix = await runAutonomousAgentLoop(
+      {
+        url: canonicalHref,
+        targetKeyword: effectiveKeyword,
+        report,
+        scores: {
+          seo: report.seo?.score ?? domEval.scores.seo,
+          aeo: report.aeo?.score ?? domEval.scores.aeo,
+          geo: report.geo?.score ?? domEval.scores.geo,
+        },
+        rawHtml: html,
+      },
+      effectiveKeyword,
+      canonicalHref,
+      html
+    );
+
+    const docId = Date.now().toString();
+    auditMemoryCache.set(docId, {
+      id: docId,
+      url: canonicalHref,
+      targetKeyword: effectiveKeyword,
+      report,
+      autoFix,
+      rawHtml: html,
+    });
+
+    res.json({
+      id: docId,
+      url: canonicalHref,
+      renderMethod: "local-html-upload",
+      timingMs: { scrapeMs: 0, totalMs: Date.now() - startedAt },
+      scores: {
+        seo: report.seo?.score ?? domEval.scores.seo,
+        aeo: report.aeo?.score ?? domEval.scores.aeo,
+        geo: report.geo?.score ?? domEval.scores.geo,
+        technical: domEval.snapshot.missingAltCount === 0 && domEval.snapshot.canonical ? 95 : 75,
+        overallSite: domEval.scores.overall,
+      },
+      report,
+      technical: {
+        technicalScore: domEval.snapshot.missingAltCount === 0 && domEval.snapshot.canonical ? 95 : 75,
+        httpsAndCanonical: {
+          isHttps: /^https:/i.test(canonicalHref),
+          hasCanonical: Boolean(domEval.snapshot.canonical),
+          canonicalHref: domEval.snapshot.canonical,
+          canonicalStatus: domEval.snapshot.canonical ? "valid" : "missing",
+        },
+        images: {
+          total: domEval.snapshot.totalImages,
+          missingCount: domEval.snapshot.missingAltCount,
+          passed: domEval.snapshot.missingAltCount === 0,
+        },
+      },
+      multiPage: { totalPagesSampled: 1, averageSiteScore: domEval.scores.overall, pagesList: [], weakestPages: [], commonDefects: [] },
+      geoProbe: null,
+      autoFix,
+    });
+  } catch (err) {
+    console.error("Local HTML Audit Error:", err.message);
+    res.status(500).json({ error: err.message });
   }
 });
 

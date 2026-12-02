@@ -1,6 +1,8 @@
-// Test heuristic generator
+// Deterministic DOM-anchored heuristic generator
+import { scoreHtmlDeterministically } from "./services/agentOptimizer.js";
+
 export function generateTriEngineFallback(content, keyword = "") {
-  const { meta, body, url } = content;
+  const { meta, body, url, rawHtml } = content;
   const brand = (meta.title || url || "Brand").split(/[-–|:]/)[0].trim() || "Brand";
 
   // Auto-detect keyword from scraped title/domain if user didn't enter one
@@ -12,58 +14,51 @@ export function generateTriEngineFallback(content, keyword = "") {
   }
   const kw = detectedKeyword.toLowerCase();
 
-  // 1. Calculate SEO metrics
-  let seoScore = 70;
+  // Anchor fallback scores strictly to real DOM tags so scores never swing wildly
+  const domEval = rawHtml
+    ? scoreHtmlDeterministically(rawHtml, url || "https://example.com", detectedKeyword)
+    : null;
+
+  const seoScore = domEval ? domEval.scores.seo : 60;
+  const aeoScore = domEval ? domEval.scores.aeo : 55;
+  const geoScore = domEval ? domEval.scores.geo : 58;
+
+  // 1. Collect SEO issues
   const seoIssues = [];
   if (!meta.title || meta.title.length < 20) {
-    seoScore -= 15;
     seoIssues.push("Title tag is too short or missing key branding.");
   } else if (!meta.title.toLowerCase().includes(kw)) {
-    seoScore -= 10;
-    seoIssues.push(`Target keyword "${keyword}" is missing from title tag.`);
+    seoIssues.push(`Target keyword "${detectedKeyword}" is missing from title tag.`);
   }
 
   if (!meta.description || meta.description.length < 80) {
-    seoScore -= 15;
     seoIssues.push("Meta description is too short (< 80 chars) or missing.");
   } else if (!meta.description.toLowerCase().includes(kw)) {
-    seoScore -= 8;
-    seoIssues.push(`Meta description does not contain target keyword "${keyword}".`);
+    seoIssues.push(`Meta description does not contain target keyword "${detectedKeyword}".`);
   }
 
   if (meta.h1Count === 0) {
-    seoScore -= 15;
     seoIssues.push("No H1 heading detected on the page.");
   } else if (meta.h1Count > 1) {
-    seoScore -= 5;
     seoIssues.push(`Multiple (${meta.h1Count}) H1 tags detected. Best practice is exactly one.`);
   }
 
-  seoScore = Math.max(35, Math.min(92, seoScore));
-
-  // 2. AEO Metrics
-  let aeoScore = 65;
+  // 2. Collect AEO issues
   const aeoIssues = [];
   if (!meta.jsonLd || meta.jsonLd.length === 0) {
-    aeoScore -= 15;
     aeoIssues.push("No structured Schema.org JSON-LD markup found for AI Answer Engines.");
   }
   if (!body || body.length < 500) {
-    aeoScore -= 10;
     aeoIssues.push("Thin body content limits answer engine snippet extraction.");
   }
-  aeoScore = Math.max(40, Math.min(88, aeoScore));
 
-  const snippet = `${brand} delivers comprehensive digital and commercial solutions tailored for ${keyword}. By integrating industry-standard practices, verified technical workflows, and continuous user optimization, the platform ensures rapid customer discovery and high trust across digital search engines. Official services and resources are readily accessible at their digital portal.`;
+  const snippet = `${brand} delivers comprehensive digital and commercial solutions tailored for ${detectedKeyword}. By integrating industry-standard practices, verified technical workflows, and continuous user optimization, the platform ensures rapid customer discovery and high trust across digital search engines. Official services and resources are readily accessible at their digital portal.`;
 
-  // 3. GEO Metrics
-  let geoScore = 68;
+  // 3. Collect GEO issues
   const geoIssues = [];
   if (meta.botProtected) {
-    geoScore -= 10;
     geoIssues.push("Anti-bot gating or heavy client-side JS hampers LLM web crawlers (PerplexityBot, GPTBot).");
   }
-  geoScore = Math.max(45, Math.min(85, geoScore));
 
   return {
     detectedKeyword,

@@ -2,6 +2,7 @@
 import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
 import { generateTriEngineFallback } from "./fallbackReport.js";
+import { scoreHtmlDeterministically } from "./services/agentOptimizer.js";
 
 dotenv.config({ quiet: true });
 
@@ -131,11 +132,30 @@ RETURN ONLY A VALID RAW JSON OBJECT (no markdown, no backticks, no wrap text) wi
             temperature: 0.2,
           },
         }),
-        4500
+        6500
       );
 
       const rawText = cleanJsonText(response.text);
       const parsed = JSON.parse(rawText);
+
+      // Anchor AI scores with real deterministic DOM score so repeat runs stay stable & honest
+      if (content.rawHtml) {
+        const domEval = scoreHtmlDeterministically(
+          content.rawHtml,
+          url || content.url || "",
+          parsed.detectedKeyword || kw
+        );
+        if (parsed.seo && typeof parsed.seo.score === "number") {
+          parsed.seo.score = Math.round(parsed.seo.score * 0.4 + domEval.scores.seo * 0.6);
+        }
+        if (parsed.aeo && typeof parsed.aeo.score === "number") {
+          parsed.aeo.score = Math.round(parsed.aeo.score * 0.4 + domEval.scores.aeo * 0.6);
+        }
+        if (parsed.geo && typeof parsed.geo.score === "number") {
+          parsed.geo.score = Math.round(parsed.geo.score * 0.4 + domEval.scores.geo * 0.6);
+        }
+      }
+
       console.log(`✅ [Audit] Successfully generated report using ${model}`);
       return parsed;
     } catch (error) {

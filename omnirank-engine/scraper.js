@@ -118,7 +118,7 @@ export async function getHtml(url) {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
       },
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.timeout(7500),
     });
 
     if (res.ok) {
@@ -159,7 +159,7 @@ export async function getHtml(url) {
       userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
       viewport: { width: 1280, height: 800 },
     });
-    const page = await context.newPage();
+    let page = await context.newPage();
 
     // Abort heavy media, fonts, images & analytics trackers to render 5x faster
     await page.route("**/*", (route) => {
@@ -170,7 +170,9 @@ export async function getHtml(url) {
       return route.continue();
     });
 
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 8000 });
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 12000 }).catch(async (navErr) => {
+      console.warn(`[Playwright] Navigation notice (${navErr.message}), attempting partial DOM read...`);
+    });
 
     // Wait briefly for React #root / #__next / #app to mount rendered content
     await page.waitForFunction(() => {
@@ -181,6 +183,9 @@ export async function getHtml(url) {
     await page.waitForTimeout(100).catch(() => {});
 
     const renderedHtml = await page.content();
+    if (!renderedHtml || renderedHtml.length < 300) {
+      throw new Error("Empty rendered DOM from Playwright");
+    }
     console.log(`✅ [Playwright] Extracted rendered HTML (${renderedHtml.length} bytes)`);
     return { html: renderedHtml, method: "playwright-browser" };
   } catch (err) {
