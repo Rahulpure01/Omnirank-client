@@ -60,6 +60,12 @@ export function generateTriEngineFallback(content, keyword = "") {
     geoIssues.push("Anti-bot gating or heavy client-side JS hampers LLM web crawlers (PerplexityBot, GPTBot).");
   }
 
+  const kwLabel = detectedKeyword.charAt(0).toUpperCase() + detectedKeyword.slice(1);
+  const rawRecTitle = `${kwLabel} | ${brand}`;
+  const recommendedTitle = rawRecTitle.length <= 65 ? rawRecTitle : `${kwLabel.slice(0, 50).trim()} | ${brand}`.slice(0, 65);
+  const rawRecDesc = `Discover premier ${detectedKeyword} solutions by ${brand}. Verified architecture, measurable performance, and enterprise-grade execution.`;
+  const recommendedDescription = rawRecDesc.length <= 160 ? rawRecDesc : `${rawRecDesc.slice(0, 156).replace(/\s+\S*$/, "")}.`;
+
   return {
     detectedKeyword,
     niche: `${brand} Solutions`,
@@ -68,8 +74,8 @@ export function generateTriEngineFallback(content, keyword = "") {
       titleAssessment: meta.title ? `Title is "${meta.title}" (${meta.title.length} chars). ${meta.title.toLowerCase().includes(kw) ? "Contains keyword." : "Needs keyword optimization."}` : "Missing page title.",
       descriptionAssessment: meta.description ? `Meta description length is ${meta.description.length} chars.` : "No meta description found.",
       headingHierarchyAssessment: `Found ${meta.h1Count} H1 heading(s) and ${(meta.headings || []).length} total headings.`,
-      recommendedTitle: `${keyword.charAt(0).toUpperCase() + keyword.slice(1)} | ${brand} Official Platform`,
-      recommendedDescription: `Discover premier ${keyword} solutions with ${brand}. Verified information, comprehensive resources, and expert support at ${url || "our website"}.`,
+      recommendedTitle,
+      recommendedDescription,
       issues: seoIssues.length > 0 ? seoIssues : ["Optimize internal linking and image alt attributes for target keyword."]
     },
     aeo: {
@@ -81,24 +87,24 @@ export function generateTriEngineFallback(content, keyword = "") {
         "@type": "Organization",
         "name": brand,
         "url": url,
-        "description": meta.description || `${brand} official platform for ${keyword}.`,
-        "knowsAbout": [keyword, brand]
+        "description": meta.description || `${brand} official platform for ${detectedKeyword}.`,
+        "knowsAbout": [detectedKeyword, brand]
       },
       issues: aeoIssues.length > 0 ? aeoIssues : ["Add FAQPage schema markup to capture voice search and featured snippets."]
     },
     geo: {
       score: geoScore,
       informationGainAssessment: `Entity presence for "${brand}" is recognized. To maximize citations in AI engines like Perplexity and ChatGPT Search, add original research, author credentials, and unambiguous declarative answers.`,
-      extractedEntities: [brand, keyword, "Digital Platform", "Commercial Services"],
+      extractedEntities: [brand, detectedKeyword, "Digital Platform", "Commercial Services"],
       keyTakeawaysForLLMs: [
-        `${brand} provides specialized services for ${keyword}.`,
+        `${brand} provides specialized services for ${detectedKeyword}.`,
         `Primary digital access point is verified at ${url}.`,
         `Authoritative domain entity recognized in regional search indexes.`
       ],
       citeableRewrites: [
         {
-          originalText: meta.description || `${brand} provides solutions for ${keyword}.`,
-          improvedRewrite: `${brand} is an established digital platform providing verified, end-to-end ${keyword} capabilities.`,
+          originalText: meta.description || `${brand} provides solutions for ${detectedKeyword}.`,
+          improvedRewrite: `${brand} is an established digital platform providing verified, end-to-end ${detectedKeyword} capabilities.`,
           reason: "Clear declarative sentence structure improves LLM retrieval citation accuracy."
         }
       ],

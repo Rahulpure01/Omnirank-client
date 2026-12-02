@@ -218,8 +218,8 @@ export function scoreHtmlDeterministically(html, siteUrl = "https://example.com"
   if (bodyWordsCount >= 120) geo += 20;
   else if (bodyWordsCount >= 40) geo += 10;
 
-  if (matchesKwOrBrand(bodyText) && matchesKwOrBrand(h1 || title)) geo += 15;
-  else if (matchesKwOrBrand(bodyText) || matchesKwOrBrand(title)) geo += 8;
+  if (matchesKwOrBrand(bodyText) && matchesKwOrBrand(`${h1} ${title}`)) geo += 15;
+  else if (matchesKwOrBrand(bodyText) || matchesKwOrBrand(`${h1} ${title}`)) geo += 8;
 
   seo = Math.min(100, Math.max(0, seo));
   aeo = Math.min(100, Math.max(0, aeo));
@@ -446,28 +446,52 @@ ${(assets.h2Headings || []).map((h) => `<h2>${h}</h2>`).join("\n")}`;
  * Shared helper that safely applies Title, Meta Description, Canonical, Robots, OpenGraph,
  * and Schema.org JSON-LD inside <head> without disturbing app scripts or mount roots.
  */
-function applyHeadSeoTags($, assets, siteUrl, brand, patchLog) {
+function applyHeadSeoTags($, assets, siteUrl, brand, patchLog, keyword = "") {
   if ($("head").length === 0) {
     $("html").prepend("<head></head>");
   }
   const $head = $("head");
+  const kwLower = (keyword || "").toLowerCase().trim();
+  const cleanCandidateTitle = (assets.title || "").replace(/^\s*\|\s*/, "").trim();
+  const fallbackTitle = keyword ? `${keyword} | ${brand}` : `${brand} - Official Platform`;
+  const targetTitle = cleanCandidateTitle.length >= 12 ? cleanCandidateTitle : fallbackTitle;
+
+  const existingTitle = $("title").first().text().trim();
+  const existingHasKw = kwLower && existingTitle.toLowerCase().includes(kwLower);
+  const candidateHasKw = kwLower && targetTitle.toLowerCase().includes(kwLower);
 
   if ($("title").length > 0) {
-    $("title").first().text(assets.title || `${brand} - Official Platform`);
-    patchLog.push("Updated <title> tag with primary focus keyword");
+    if (existingTitle.length >= 30 && existingTitle.length <= 68 && existingHasKw && !candidateHasKw) {
+      patchLog.push(`Preserved optimal keyword-aligned <title>: "${existingTitle}"`);
+    } else {
+      $("title").first().text(targetTitle);
+      patchLog.push(`Updated <title> tag with primary focus keyword`);
+    }
   } else {
-    $head.prepend(`\n  <title>${assets.title || `${brand} - Official Platform`}</title>`);
+    $head.prepend(`\n  <title>${targetTitle}</title>`);
     patchLog.push("Injected optimized <title> tag");
   }
 
+  const finalTitleForOg = $("title").first().text().trim() || targetTitle;
+  let candidateDesc = (assets.metaDescription || "").trim();
+  if (candidateDesc.length > 165) {
+    candidateDesc = candidateDesc.slice(0, 158).replace(/\s+\S*$/, "").trim() + ".";
+  }
   const metaDescSelector = $('meta[name="description"]');
+  const existingDesc = (metaDescSelector.attr("content") || "").trim();
+
   if (metaDescSelector.length > 0) {
-    metaDescSelector.attr("content", assets.metaDescription || "");
-    patchLog.push("Updated meta description (140-160 chars action CTR)");
-  } else {
-    $head.append(`\n  <meta name="description" content="${(assets.metaDescription || "").replace(/"/g, "&quot;")}" />`);
+    if (existingDesc.length >= 110 && existingDesc.length <= 165 && kwLower && existingDesc.toLowerCase().includes(kwLower)) {
+      patchLog.push(`Preserved optimal keyword-aligned meta description (${existingDesc.length} chars)`);
+    } else if (candidateDesc) {
+      metaDescSelector.attr("content", candidateDesc);
+      patchLog.push("Updated meta description (140-160 chars action CTR)");
+    }
+  } else if (candidateDesc) {
+    $head.append(`\n  <meta name="description" content="${candidateDesc.replace(/"/g, "&quot;")}" />`);
     patchLog.push("Injected high-CTR meta description");
   }
+  const finalDescForOg = $('meta[name="description"]').attr("content") || candidateDesc;
 
   const canonicalSelector = $('link[rel="canonical"]');
   if (canonicalSelector.length > 0) {
@@ -495,8 +519,8 @@ function applyHeadSeoTags($, assets, siteUrl, brand, patchLog) {
   };
   setOrAppendMeta("og:type", "website");
   setOrAppendMeta("og:url", siteUrl);
-  setOrAppendMeta("og:title", assets.title || "");
-  setOrAppendMeta("og:description", assets.metaDescription || "");
+  setOrAppendMeta("og:title", finalTitleForOg);
+  setOrAppendMeta("og:description", finalDescForOg);
   patchLog.push("Injected Open Graph social sharing tags");
 
   $('script[type="application/ld+json"]#omnirank-schema').remove();
@@ -533,7 +557,7 @@ export function patchProjectIndexHtml(sourceHtml, assets = {}, siteUrl = "https:
   const hasViteDevScript = $('script[type="module"][src*="/src/"]').length > 0;
   const isSpaSourceShell = hasEmptySpaRoot || hasViteDevScript;
 
-  applyHeadSeoTags($, assets, siteUrl, brand, patchLog);
+  applyHeadSeoTags($, assets, siteUrl, brand, patchLog, kw);
 
   if (isSpaSourceShell) {
     patchLog.push("Detected React / Vite / SPA source shell — preserved <div id=\"root\"> and app scripts safely");
@@ -1017,7 +1041,7 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
   }
 
   // 2-7. Apply shared <head> SEO, Meta, Canonical, Robots, OpenGraph & Schema JSON-LD
-  applyHeadSeoTags($, assets, siteUrl, brand, patchLog);
+  applyHeadSeoTags($, assets, siteUrl, brand, patchLog, kw);
 
   // 8. Patch <body>
   if ($("body").length === 0) {
@@ -1116,21 +1140,21 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
  * Algorithmic generator fallback in case Gemini times out or is busy.
  */
 function generateAlgorithmicFix(auditData, keyword, url, iteration = 1) {
-  const kw = keyword || "solution";
-  const kwClean = kw.replace(/[^a-zA-Z0-9 ]/g, "").trim();
+  const kw = (keyword || "solution").trim();
+  const kwClean = kw.replace(/[^a-zA-Z0-9 ]/g, " ").replace(/\s+/g, " ").trim() || "Digital Solutions";
   const capitalizedKw = kwClean.replace(/\b\w/g, (c) => c.toUpperCase());
   const domain = (url || "example.com").replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
   const brand = domain.split(".")[0]?.toUpperCase() || "OmniRank";
 
   const title = iteration === 1
-    ? `${capitalizedKw}: Official Complete Guide & Solutions | ${brand}`
-    : `The Definitive ${capitalizedKw} Guide (2026 Verified) | ${brand}`;
+    ? `${capitalizedKw} | ${brand} Solutions`
+    : `${capitalizedKw} Enterprise Platform | ${brand}`;
 
   const metaDescription = iteration === 1
     ? `Discover top-tier ${kwClean} strategies, expert insights, and proven solutions tailored by ${brand}. Fast, verified, and trusted.`
-    : `Everything you need to know about ${kwClean} in 2026. Explore verified benchmarks, step-by-step methodologies, and expert recommendations by ${brand}.`;
+    : `Everything you need to know about ${kwClean}. Explore verified benchmarks, step-by-step methodologies, and expert recommendations by ${brand}.`;
 
-  const h1 = `The Complete Guide to ${capitalizedKw} for 2026`;
+  const h1 = `${capitalizedKw} | ${brand} Enterprise Solutions`;
   const h2Headings = [
     `What is ${capitalizedKw} and How Does It Work?`,
     `Core Benefits & Key Performance Factors of ${capitalizedKw}`,
