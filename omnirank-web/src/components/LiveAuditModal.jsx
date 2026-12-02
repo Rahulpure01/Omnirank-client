@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   X, Sparkles, Check, Copy, Download, RefreshCw, AlertCircle, FileText, 
   Zap, CheckCircle2, ArrowRight, Code, Layers, FileCode,
@@ -26,6 +26,7 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
   const [downloadedHtml, setDownloadedHtml] = useState(false);
 
   // Auto-Deploy State (Local Project Folder & GitHub Auto-PR/Commit)
+  const localFileInputRef = useRef(null);
   const [localApplying, setLocalApplying] = useState(false);
   const [localApplyResult, setLocalApplyResult] = useState(null);
   const [localApplyError, setLocalApplyError] = useState(null);
@@ -693,17 +694,13 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
     window.open(blobUrl, '_blank');
   };
 
-  // Shared helper to patch & write a target fileHandle with backup
-  const patchAndWriteFileHandle = async (parentDirHandle, fileHandle, displayPath) => {
-    const existingFile = await fileHandle.getFile();
-    const sourceHtml = await existingFile.text();
-
+  const patchSourceCodeViaApi = async (sourceHtml, fileName) => {
     const res = await fetch(`${API_BASE_URL}/api/agent/patch-source`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         sourceHtml,
-        fileName: fileHandle.name,
+        fileName,
         assets: fixResult.optimizedAssets || {},
         url: url.trim() || auditData?.url || 'https://example.com',
         keyword: auditData?.report?.detectedKeyword || auditData?.targetKeyword || '',
@@ -714,6 +711,14 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
     if (!res.ok) {
       throw new Error(data.error || 'Could not generate safe source patch.');
     }
+    return data;
+  };
+
+  // Shared helper to patch & write a target fileHandle with backup
+  const patchAndWriteFileHandle = async (parentDirHandle, fileHandle, displayPath) => {
+    const existingFile = await fileHandle.getFile();
+    const sourceHtml = await existingFile.text();
+    const data = await patchSourceCodeViaApi(sourceHtml, fileHandle.name);
 
     if (parentDirHandle) {
       const backupHandle = await parentDirHandle.getFileHandle(`${fileHandle.name}.omnirank.bak`, { create: true });
@@ -731,21 +736,62 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
       backupPath: parentDirHandle ? `${displayPath}.omnirank.bak` : 'Direct file save',
       projectType: data.projectType,
       patchSummary: data.patchSummary || [],
+      mode: 'disk-write',
     });
   };
 
-  // Option A: Owner-Authorized Local Project Folder Auto-Patch (Supports React, Vite, Next.js, PHP, Laravel, Django, Rails, Astro, HTML)
-  const handleApplyToLocalFolder = async () => {
-    if (!fixResult) return;
+  // Universal fallback for Brave (FileSystemAccess off by default) & Firefox: patch uploaded source file & download fixed version
+  const handleUniversalFileInput = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !fixResult) return;
+    e.target.value = '';
+
     setLocalApplying(true);
     setLocalApplyError(null);
     setLocalApplyResult(null);
 
     try {
-      if (typeof window === 'undefined' || typeof window.showDirectoryPicker !== 'function') {
-        throw new Error('Aapka browser direct folder editing support nahi karta. Chrome, Brave ya Microsoft Edge use karein, ya GitHub Auto-Push try karein.');
-      }
+      const sourceHtml = await file.text();
+      const data = await patchSourceCodeViaApi(sourceHtml, file.name);
 
+      const blob = new Blob([data.patchedHtml], { type: 'text/plain;charset=utf-8;' });
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = file.name;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(blobUrl);
+
+      setLocalApplyResult({
+        filePath: `${file.name} (Patched & Downloaded)`,
+        backupPath: 'Aapki purani file safe hai; downloaded file se replace karein',
+        projectType: data.projectType,
+        patchSummary: data.patchSummary || [],
+        mode: 'download-fallback',
+      });
+    } catch (err) {
+      setLocalApplyError(err.message || 'File patch nahi ho saki.');
+    } finally {
+      setLocalApplying(false);
+    }
+  };
+
+  // Option A: Owner-Authorized Local Project Folder Auto-Patch (Supports React, Vite, Next.js, PHP, Laravel, Django, Rails, Astro, HTML)
+  const handleApplyToLocalFolder = async () => {
+    if (!fixResult) return;
+    setLocalApplyError(null);
+    setLocalApplyResult(null);
+
+    if (typeof window === 'undefined' || typeof window.showDirectoryPicker !== 'function') {
+      // Brave / Firefox fallback: open standard file picker to patch & download exact file
+      localFileInputRef.current?.click();
+      return;
+    }
+
+    setLocalApplying(true);
+    try {
       const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
 
       const tryNestedPath = async (rootDir, relPath) => {
@@ -821,14 +867,16 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
   // Option A2: Pick any specific layout/head file directly (.html, .tsx, .jsx, .php, .erb, .astro)
   const handlePickSpecificFile = async () => {
     if (!fixResult) return;
-    setLocalApplying(true);
     setLocalApplyError(null);
     setLocalApplyResult(null);
 
+    if (typeof window === 'undefined' || typeof window.showOpenFilePicker !== 'function') {
+      localFileInputRef.current?.click();
+      return;
+    }
+
+    setLocalApplying(true);
     try {
-      if (typeof window === 'undefined' || typeof window.showOpenFilePicker !== 'function') {
-        throw new Error('Browser file picker unavailable. Chrome, Brave ya Microsoft Edge use karein.');
-      }
       const [fileHandle] = await window.showOpenFilePicker({
         multiple: false,
         types: [
@@ -1689,6 +1737,13 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                               </div>
 
                               <div className="space-y-2">
+                                <input
+                                  ref={localFileInputRef}
+                                  type="file"
+                                  accept=".html,.htm,.tsx,.jsx,.ts,.js,.php,.erb,.astro"
+                                  onChange={handleUniversalFileInput}
+                                  className="hidden"
+                                />
                                 <button
                                   type="button"
                                   onClick={handleApplyToLocalFolder}
@@ -1708,6 +1763,12 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                                   <FileCode className="w-3.5 h-3.5 text-purple-600" />
                                   <span>Or Pick Specific File (.html / .tsx / .php / .blade.php)</span>
                                 </button>
+
+                                {localApplyResult?.mode === 'download-fallback' && (
+                                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[10px]">
+                                    <strong>Brave/Firefox Notice:</strong> Browser privacy ki wajah se folder par direct disk write disabled hai, isliye patched file download kar di gayi hai (apni file isse replace karein, ya Chrome/Edge use karein).
+                                  </div>
+                                )}
 
                                 {localApplyError && (
                                   <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
