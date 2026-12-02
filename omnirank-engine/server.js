@@ -12,7 +12,7 @@ import WeeklySubscriber from "./models/WeeklySubscriber.js";
 import { scrapeUrl } from "./scraper.js";
 import { runAudit } from "./audit.js";
 import { exportToMarkdown, generateMetaSnippet, generateSchemaScript } from "./services/optimizer.js";
-import { runAutonomousAgentLoop, compareBeforeAfterHtml, scoreHtmlDeterministically } from "./services/agentOptimizer.js";
+import { runAutonomousAgentLoop, compareBeforeAfterHtml, scoreHtmlDeterministically, patchProjectSourceFile } from "./services/agentOptimizer.js";
 import { runTechnicalAudit } from "./services/technicalAudit.js";
 import { runMultiPageCrawl } from "./services/multiPageCrawler.js";
 import { runGeoCitationProbe } from "./services/geoCitationProbe.js";
@@ -336,115 +336,6 @@ app.post("/api/audit", async (req, res) => {
   }
 });
 
-// 3.1 Audit a local/uploaded .html file directly (allows verifying downloaded/fixed HTML before live deployment)
-app.post("/api/audit/html", async (req, res) => {
-  const startedAt = Date.now();
-  try {
-    const { html, filename = "local-page.html", url = "" } = req.body;
-    if (!html || typeof html !== "string" || html.trim().length < 30) {
-      return res.status(400).json({ error: "Valid HTML file content zaroori hai." });
-    }
-
-    const $ = cheerio.load(html);
-    const canonicalHref = $('link[rel="canonical"]').attr("href") || $('meta[property="og:url"]').attr("content") || url || "https://local-preview.html";
-    const title = $("title").first().text().trim() || $('meta[property="og:title"]').attr("content") || filename;
-    const description = $('meta[name="description"]').attr("content") || $('meta[property="og:description"]').attr("content") || "";
-
-    const meta = {
-      title,
-      description,
-      canonical: canonicalHref,
-      h1Count: $("h1").length,
-      headings: $("h1,h2,h3,h4").map((_, el) => ({
-        level: el.tagName.toUpperCase(),
-        text: $(el).text().trim(),
-      })).get().filter((h) => h.text.length > 0).slice(0, 25),
-      jsonLd: $('script[type="application/ld+json"]').map((_, el) => {
-        try { return JSON.parse($(el).html()); } catch { return null; }
-      }).get().filter(Boolean).slice(0, 5),
-      isSpaHydrated: true,
-    };
-
-    const $clone = cheerio.load(html);
-    $clone("script,style,nav,footer,header,svg,noscript,iframe").remove();
-    const body = $clone("body").text().replace(/\s+/g, " ").trim().slice(0, 9000) || `${title}. ${description}`;
-
-    const content = {
-      meta,
-      body,
-      url: canonicalHref,
-      rawHtml: html,
-      renderMethod: "local-html-upload",
-    };
-
-    const report = await runAudit(content, "");
-    const effectiveKeyword = report.detectedKeyword || title.split(/[|\-–]/)[0].trim() || "website solutions";
-    const domEval = scoreHtmlDeterministically(html, canonicalHref, effectiveKeyword);
-
-    const autoFix = await runAutonomousAgentLoop(
-      {
-        url: canonicalHref,
-        targetKeyword: effectiveKeyword,
-        report,
-        scores: {
-          seo: report.seo?.score ?? domEval.scores.seo,
-          aeo: report.aeo?.score ?? domEval.scores.aeo,
-          geo: report.geo?.score ?? domEval.scores.geo,
-        },
-        rawHtml: html,
-      },
-      effectiveKeyword,
-      canonicalHref,
-      html
-    );
-
-    const docId = Date.now().toString();
-    auditMemoryCache.set(docId, {
-      id: docId,
-      url: canonicalHref,
-      targetKeyword: effectiveKeyword,
-      report,
-      autoFix,
-      rawHtml: html,
-    });
-
-    res.json({
-      id: docId,
-      url: canonicalHref,
-      renderMethod: "local-html-upload",
-      timingMs: { scrapeMs: 0, totalMs: Date.now() - startedAt },
-      scores: {
-        seo: report.seo?.score ?? domEval.scores.seo,
-        aeo: report.aeo?.score ?? domEval.scores.aeo,
-        geo: report.geo?.score ?? domEval.scores.geo,
-        technical: domEval.snapshot.missingAltCount === 0 && domEval.snapshot.canonical ? 95 : 75,
-        overallSite: domEval.scores.overall,
-      },
-      report,
-      technical: {
-        technicalScore: domEval.snapshot.missingAltCount === 0 && domEval.snapshot.canonical ? 95 : 75,
-        httpsAndCanonical: {
-          isHttps: /^https:/i.test(canonicalHref),
-          hasCanonical: Boolean(domEval.snapshot.canonical),
-          canonicalHref: domEval.snapshot.canonical,
-          canonicalStatus: domEval.snapshot.canonical ? "valid" : "missing",
-        },
-        images: {
-          total: domEval.snapshot.totalImages,
-          missingCount: domEval.snapshot.missingAltCount,
-          passed: domEval.snapshot.missingAltCount === 0,
-        },
-      },
-      multiPage: { totalPagesSampled: 1, averageSiteScore: domEval.scores.overall, pagesList: [], weakestPages: [], commonDefects: [] },
-      geoProbe: null,
-      autoFix,
-    });
-  } catch (err) {
-    console.error("Local HTML Audit Error:", err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
 // 3.5 Autonomous AI Optimization Agent Endpoint (Level 1 + Level 2 Loop)
 app.post("/api/agent/auto-fix", async (req, res) => {
   try {
@@ -495,6 +386,209 @@ app.post("/api/audit/verify-fix", async (req, res) => {
     res.json(verification);
   } catch (err) {
     console.error("Verify Fix Error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 3.7 Safely patch any project's source entry/layout file (HTML, React, Next.js, PHP, Laravel, Django, Rails, Astro)
+app.post("/api/agent/patch-source", async (req, res) => {
+  try {
+    const { sourceHtml, fileName = "index.html", assets = {}, url = "https://example.com", keyword = "" } = req.body;
+    if (!sourceHtml || typeof sourceHtml !== "string") {
+      return res.status(400).json({ error: "sourceHtml content zaroori hai." });
+    }
+    const result = patchProjectSourceFile(sourceHtml, fileName, assets, url, keyword);
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    console.error("Patch Source Error:", err.message);
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// 3.8 1-Click GitHub Auto-Deploy (Creates Pull Request or Direct Commit on owner's authorized repo; token is never stored)
+app.post("/api/agent/github-deploy", async (req, res) => {
+  try {
+    const {
+      repo = "",
+      token = "",
+      branch = "",
+      mode = "pr",
+      filePath = "",
+      assets = {},
+      url = "https://example.com",
+      keyword = "",
+    } = req.body;
+
+    const cleanRepo = repo.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "").replace(/\/+$/, "");
+    if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(cleanRepo)) {
+      return res.status(400).json({ error: "Valid GitHub repo name dein (e.g. username/my-website)." });
+    }
+    if (!token || token.trim().length < 10) {
+      return res.status(400).json({ error: "Valid GitHub Personal Access Token zaroori hai." });
+    }
+
+    const ghHeaders = {
+      Authorization: `Bearer ${token.trim()}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "OmniRank-AI-Deployer",
+      "Content-Type": "application/json",
+    };
+
+    const ghFetch = async (endpoint, options = {}) => {
+      const r = await fetch(`https://api.github.com${endpoint}`, {
+        ...options,
+        headers: ghHeaders,
+        signal: AbortSignal.timeout(10000),
+      });
+      const text = await r.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch {}
+      if (!r.ok) {
+        throw new Error(data.message || `GitHub API error (HTTP ${r.status})`);
+      }
+      return data;
+    };
+
+    // 1. Inspect repo and resolve base branch
+    const repoInfo = await ghFetch(`/repos/${cleanRepo}`);
+    const baseBranch = (branch || "").trim() || repoInfo.default_branch || "main";
+
+    // 2. Locate entry/layout file across React, Vite, Next.js, Laravel, Django, PHP, Rails, Astro, or Static HTML
+    const candidates = Array.from(new Set([
+      filePath.trim(),
+      "index.html",
+      "public/index.html",
+      "client/index.html",
+      "frontend/index.html",
+      "src/index.html",
+      "app/layout.tsx",
+      "app/layout.jsx",
+      "src/app/layout.tsx",
+      "src/app/layout.jsx",
+      "app/layout.js",
+      "pages/_document.tsx",
+      "pages/_document.jsx",
+      "src/pages/_document.tsx",
+      "src/pages/_document.jsx",
+      "resources/views/layouts/app.blade.php",
+      "resources/views/layout.blade.php",
+      "resources/views/welcome.blade.php",
+      "templates/base.html",
+      "templates/layout.html",
+      "app/templates/base.html",
+      "templates/index.html",
+      "app/views/layouts/application.html.erb",
+      "src/layouts/Layout.astro",
+      "src/pages/index.astro",
+      "header.php",
+      "includes/header.php",
+      "inc/header.php",
+      "index.php",
+    ].filter(Boolean)));
+
+    let targetFile = null;
+    for (const candidate of candidates) {
+      try {
+        const fileData = await ghFetch(`/repos/${cleanRepo}/contents/${candidate}?ref=${encodeURIComponent(baseBranch)}`);
+        if (fileData && fileData.content) {
+          targetFile = { path: candidate, sha: fileData.sha, content: Buffer.from(fileData.content, "base64").toString("utf8") };
+          break;
+        }
+      } catch (_) {}
+    }
+
+    if (!targetFile) {
+      return res.status(404).json({
+        error: `Repo mein layout/entry file nahi mili (index.html, layout.tsx, app.blade.php, base.html, header.php, etc.). File Path manually enter karke retry karein.`,
+      });
+    }
+
+    // 3. Patch target file safely based on language/framework
+    const patched = patchProjectSourceFile(targetFile.content, targetFile.path, assets, url, keyword);
+    const encodedContent = Buffer.from(patched.patchedHtml, "utf8").toString("base64");
+    const commitMsg = `chore(seo): apply OmniRank SEO, AEO & Schema fixes (${keyword || url})`;
+
+    if (mode === "direct") {
+      const commitRes = await ghFetch(`/repos/${cleanRepo}/contents/${targetFile.path}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          message: commitMsg,
+          content: encodedContent,
+          sha: targetFile.sha,
+          branch: baseBranch,
+        }),
+      });
+
+      return res.json({
+        ok: true,
+        mode: "direct",
+        repo: cleanRepo,
+        branch: baseBranch,
+        filePath: targetFile.path,
+        projectType: patched.projectType,
+        patchSummary: patched.patchSummary,
+        commitUrl: commitRes.commit?.html_url || `https://github.com/${cleanRepo}/commits/${baseBranch}`,
+      });
+    }
+
+    // Default safe mode: Create feature branch + Pull Request
+    const refData = await ghFetch(`/repos/${cleanRepo}/git/ref/heads/${encodeURIComponent(baseBranch)}`);
+    const newBranch = `omnirank/seo-fix-${Date.now().toString().slice(-6)}`;
+
+    await ghFetch(`/repos/${cleanRepo}/git/refs`, {
+      method: "POST",
+      body: JSON.stringify({
+        ref: `refs/heads/${newBranch}`,
+        sha: refData.object.sha,
+      }),
+    });
+
+    await ghFetch(`/repos/${cleanRepo}/contents/${targetFile.path}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        message: commitMsg,
+        content: encodedContent,
+        sha: targetFile.sha,
+        branch: newBranch,
+      }),
+    });
+
+    const prBody = [
+      `## ⚡ OmniRank AI Automated Optimization`,
+      `- **Target URL:** ${url}`,
+      `- **Focus Keyword:** ${keyword}`,
+      `- **Detected Project Type:** ${patched.projectType}`,
+      `- **Patched File:** \`${targetFile.path}\``,
+      ``,
+      `### Applied Fixes:`,
+      ...patched.patchSummary.map((p) => `- ✅ ${p}`),
+    ].join("\n");
+
+    const prRes = await ghFetch(`/repos/${cleanRepo}/pulls`, {
+      method: "POST",
+      body: JSON.stringify({
+        title: `⚡ OmniRank SEO/AEO/GEO Fix for ${keyword || cleanRepo}`,
+        head: newBranch,
+        base: baseBranch,
+        body: prBody,
+      }),
+    });
+
+    res.json({
+      ok: true,
+      mode: "pr",
+      repo: cleanRepo,
+      branch: newBranch,
+      baseBranch,
+      filePath: targetFile.path,
+      projectType: patched.projectType,
+      patchSummary: patched.patchSummary,
+      prUrl: prRes.html_url,
+      prNumber: prRes.number,
+    });
+  } catch (err) {
+    console.error("GitHub Deploy Error:", err.message);
     res.status(500).json({ error: err.message });
   }
 });

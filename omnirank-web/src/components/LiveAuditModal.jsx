@@ -3,7 +3,7 @@ import {
   X, Sparkles, Check, Copy, Download, RefreshCw, AlertCircle, FileText, 
   Zap, CheckCircle2, ArrowRight, Code, Layers, FileCode,
   ShieldCheck, Globe, Bot, Activity, ExternalLink, Gauge, AlertTriangle,
-  Search, CheckCircle, XCircle, Link2, Image, Server
+  Search, CheckCircle, XCircle, Link2, Image, Server, FolderOpen, GitBranch, Lock
 } from 'lucide-react';
 import Logo from './Logo';
 import { API_BASE_URL } from '../config/api';
@@ -22,8 +22,22 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
   const [isFixing, setIsFixing] = useState(false);
   const [fixResult, setFixResult] = useState(null);
   const [fixError, setFixError] = useState(null);
-  const [fixSubTab, setFixSubTab] = useState('fullpage'); // 'fullpage', 'diff', 'code', 'content', 'loop'
+  const [fixSubTab, setFixSubTab] = useState('fullpage'); // 'fullpage', 'diff', 'code', 'content', 'loop', 'deploy'
   const [downloadedHtml, setDownloadedHtml] = useState(false);
+
+  // Auto-Deploy State (Local Project Folder & GitHub Auto-PR/Commit)
+  const [localApplying, setLocalApplying] = useState(false);
+  const [localApplyResult, setLocalApplyResult] = useState(null);
+  const [localApplyError, setLocalApplyError] = useState(null);
+
+  const [ghRepo, setGhRepo] = useState('');
+  const [ghToken, setGhToken] = useState('');
+  const [ghBranch, setGhBranch] = useState('');
+  const [ghFilePath, setGhFilePath] = useState('');
+  const [ghMode, setGhMode] = useState('pr');
+  const [ghDeploying, setGhDeploying] = useState(false);
+  const [ghDeployResult, setGhDeployResult] = useState(null);
+  const [ghDeployError, setGhDeployError] = useState(null);
 
   useEffect(() => {
     let ignore = false;
@@ -62,6 +76,10 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
     setAuditData(null);
     setFixResult(null);
     setFixError(null);
+    setLocalApplyResult(null);
+    setLocalApplyError(null);
+    setGhDeployResult(null);
+    setGhDeployError(null);
 
     try {
       const res = await fetch(`${API_BASE_URL}/api/audit`, {
@@ -149,6 +167,10 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
     setAuditData(null);
     setFixResult(null);
     setFixError(null);
+    setLocalApplyResult(null);
+    setLocalApplyError(null);
+    setGhDeployResult(null);
+    setGhDeployError(null);
 
     try {
       const htmlText = await file.text();
@@ -671,6 +693,203 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
     window.open(blobUrl, '_blank');
   };
 
+  // Shared helper to patch & write a target fileHandle with backup
+  const patchAndWriteFileHandle = async (parentDirHandle, fileHandle, displayPath) => {
+    const existingFile = await fileHandle.getFile();
+    const sourceHtml = await existingFile.text();
+
+    const res = await fetch(`${API_BASE_URL}/api/agent/patch-source`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sourceHtml,
+        fileName: fileHandle.name,
+        assets: fixResult.optimizedAssets || {},
+        url: url.trim() || auditData?.url || 'https://example.com',
+        keyword: auditData?.report?.detectedKeyword || auditData?.targetKeyword || '',
+      }),
+    });
+
+    const data = await parseJsonSafe(res, 'Local source patch failed');
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not generate safe source patch.');
+    }
+
+    if (parentDirHandle) {
+      const backupHandle = await parentDirHandle.getFileHandle(`${fileHandle.name}.omnirank.bak`, { create: true });
+      const backupWritable = await backupHandle.createWritable();
+      await backupWritable.write(sourceHtml);
+      await backupWritable.close();
+    }
+
+    const writable = await fileHandle.createWritable();
+    await writable.write(data.patchedHtml);
+    await writable.close();
+
+    setLocalApplyResult({
+      filePath: displayPath,
+      backupPath: parentDirHandle ? `${displayPath}.omnirank.bak` : 'Direct file save',
+      projectType: data.projectType,
+      patchSummary: data.patchSummary || [],
+    });
+  };
+
+  // Option A: Owner-Authorized Local Project Folder Auto-Patch (Supports React, Vite, Next.js, PHP, Laravel, Django, Rails, Astro, HTML)
+  const handleApplyToLocalFolder = async () => {
+    if (!fixResult) return;
+    setLocalApplying(true);
+    setLocalApplyError(null);
+    setLocalApplyResult(null);
+
+    try {
+      if (typeof window === 'undefined' || typeof window.showDirectoryPicker !== 'function') {
+        throw new Error('Aapka browser direct folder editing support nahi karta. Chrome, Brave ya Microsoft Edge use karein, ya GitHub Auto-Push try karein.');
+      }
+
+      const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+
+      const tryNestedPath = async (rootDir, relPath) => {
+        const parts = relPath.split('/');
+        let currDir = rootDir;
+        for (let i = 0; i < parts.length - 1; i++) {
+          try {
+            currDir = await currDir.getDirectoryHandle(parts[i]);
+          } catch {
+            return null;
+          }
+        }
+        try {
+          const fh = await currDir.getFileHandle(parts[parts.length - 1]);
+          return { parentDir: currDir, fileHandle: fh, relPath };
+        } catch {
+          return null;
+        }
+      };
+
+      const candidates = [
+        'index.html',
+        'public/index.html',
+        'client/index.html',
+        'frontend/index.html',
+        'omnirank-web/index.html',
+        'src/index.html',
+        'app/layout.tsx',
+        'app/layout.jsx',
+        'src/app/layout.tsx',
+        'src/app/layout.jsx',
+        'app/layout.js',
+        'pages/_document.tsx',
+        'pages/_document.jsx',
+        'src/pages/_document.tsx',
+        'src/pages/_document.jsx',
+        'resources/views/layouts/app.blade.php',
+        'resources/views/layout.blade.php',
+        'resources/views/welcome.blade.php',
+        'templates/base.html',
+        'templates/layout.html',
+        'app/templates/base.html',
+        'templates/index.html',
+        'app/views/layouts/application.html.erb',
+        'src/layouts/Layout.astro',
+        'src/pages/index.astro',
+        'header.php',
+        'includes/header.php',
+        'inc/header.php',
+        'index.php',
+      ];
+
+      let matched = null;
+      for (const pathItem of candidates) {
+        matched = await tryNestedPath(dirHandle, pathItem);
+        if (matched) break;
+      }
+
+      if (!matched) {
+        throw new Error('Selected folder mein index.html, layout.tsx, app.blade.php, base.html, ya header.php nahi mili. Neeche "Pick Specific File" se file chunein.');
+      }
+
+      await patchAndWriteFileHandle(matched.parentDir, matched.fileHandle, `${dirHandle.name}/${matched.relPath}`);
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        setLocalApplyError(err.message || 'Folder mein changes apply nahi ho sake.');
+      }
+    } finally {
+      setLocalApplying(false);
+    }
+  };
+
+  // Option A2: Pick any specific layout/head file directly (.html, .tsx, .jsx, .php, .erb, .astro)
+  const handlePickSpecificFile = async () => {
+    if (!fixResult) return;
+    setLocalApplying(true);
+    setLocalApplyError(null);
+    setLocalApplyResult(null);
+
+    try {
+      if (typeof window === 'undefined' || typeof window.showOpenFilePicker !== 'function') {
+        throw new Error('Browser file picker unavailable. Chrome, Brave ya Microsoft Edge use karein.');
+      }
+      const [fileHandle] = await window.showOpenFilePicker({
+        multiple: false,
+        types: [
+          {
+            description: 'Web Layout / Entry Files',
+            accept: {
+              'text/html': ['.html', '.htm'],
+              'text/plain': ['.tsx', '.jsx', '.ts', '.js', '.php', '.erb', '.astro'],
+            },
+          },
+        ],
+      });
+      if (!fileHandle) return;
+      await patchAndWriteFileHandle(null, fileHandle, fileHandle.name);
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        setLocalApplyError(err.message || 'File update nahi ho saki.');
+      }
+    } finally {
+      setLocalApplying(false);
+    }
+  };
+
+  // Option B: Owner-Authorized 1-Click GitHub Auto-PR or Direct Commit
+  const handleGithubDeploy = async (e) => {
+    e.preventDefault();
+    if (!fixResult || !ghRepo.trim() || !ghToken.trim()) return;
+
+    setGhDeploying(true);
+    setGhDeployError(null);
+    setGhDeployResult(null);
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/agent/github-deploy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repo: ghRepo.trim(),
+          token: ghToken.trim(),
+          branch: ghBranch.trim(),
+          filePath: ghFilePath.trim(),
+          mode: ghMode,
+          assets: fixResult.optimizedAssets || {},
+          url: url.trim() || auditData?.url || 'https://example.com',
+          keyword: auditData?.report?.detectedKeyword || auditData?.targetKeyword || '',
+        }),
+      });
+
+      const data = await parseJsonSafe(res, 'GitHub deploy returned unexpected response');
+      if (!res.ok) {
+        throw new Error(data.error || 'GitHub push failed.');
+      }
+
+      setGhDeployResult(data);
+    } catch (err) {
+      setGhDeployError(err.message || 'GitHub par fix push nahi ho saka.');
+    } finally {
+      setGhDeploying(false);
+    }
+  };
+
   if (!isOpen) return null;
 
   return (
@@ -1132,6 +1351,18 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                             <Layers className="w-3.5 h-3.5" />
                             <span>Agent Loop Log</span>
                           </button>
+
+                          <button
+                            onClick={() => setFixSubTab('deploy')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                              fixSubTab === 'deploy'
+                                ? 'bg-indigo-600 text-white shadow-2xs'
+                                : 'bg-indigo-50 text-indigo-800 border border-indigo-200 hover:bg-indigo-100'
+                            }`}
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            <span>🚀 Auto-Deploy Fix</span>
+                          </button>
                         </div>
 
                         <div className="flex items-center gap-2 flex-wrap">
@@ -1423,6 +1654,185 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                               )}
                             </div>
                           ))}
+                        </div>
+                      )}
+
+                      {/* SUB-TAB 4: OWNER-AUTHORIZED AUTO-DEPLOY (LOCAL FOLDER + GITHUB PUSH) */}
+                      {fixSubTab === 'deploy' && (
+                        <div className="space-y-4 text-xs">
+                          <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200 text-indigo-950 flex items-start gap-2.5">
+                            <Lock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                            <div>
+                              <strong className="block text-xs">Universal Multi-Framework Auto-Fix (Owner Authorized)</strong>
+                              <p className="text-[11px] text-indigo-800/90 mt-0.5">
+                                Automatically detects &amp; safely patches <strong>React/Vite</strong> (<code>index.html</code>), <strong>Next.js</strong> (<code>layout.tsx</code> / <code>_document</code>), <strong>Laravel</strong> (<code>.blade.php</code>), <strong>PHP/WordPress</strong> (<code>header.php</code>), <strong>Django</strong> (<code>base.html</code>), <strong>Rails</strong> (<code>.erb</code>), <strong>Astro</strong> &amp; <strong>Static HTML</strong>.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            {/* OPTION A: LOCAL PROJECT FOLDER */}
+                            <div className="p-4 rounded-2xl bg-neutral-50 border border-neutral-200 space-y-3 flex flex-col justify-between">
+                              <div className="space-y-2">
+                                <div className="flex items-center justify-between">
+                                  <span className="inline-flex items-center gap-1.5 font-extrabold text-neutral-900 text-sm">
+                                    <FolderOpen className="w-4 h-4 text-purple-600" />
+                                    1. Apply to My Laptop Folder
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                    No Token Needed
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-neutral-600 leading-relaxed">
+                                  Apne computer par website ka folder select karein (Chrome / Brave / Edge). Tool automatically backup (<code>.bak</code>) banakar aapki <code>index.html</code> update kar dega.
+                                </p>
+                              </div>
+
+                              <div className="space-y-2">
+                                <button
+                                  type="button"
+                                  onClick={handleApplyToLocalFolder}
+                                  disabled={localApplying}
+                                  className="w-full py-2.5 px-4 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-xs active:scale-95"
+                                >
+                                  {localApplying ? <RefreshCw className="w-4 h-4 animate-spin" /> : <FolderOpen className="w-4 h-4" />}
+                                  <span>{localApplying ? 'Patching Local File...' : '📁 Select Folder & Apply Fix'}</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={handlePickSpecificFile}
+                                  disabled={localApplying}
+                                  className="w-full py-2 px-3 rounded-xl bg-white hover:bg-purple-50 border border-neutral-200 hover:border-purple-300 text-neutral-700 font-semibold text-[11px] flex items-center justify-center gap-1.5 transition cursor-pointer"
+                                >
+                                  <FileCode className="w-3.5 h-3.5 text-purple-600" />
+                                  <span>Or Pick Specific File (.html / .tsx / .php / .blade.php)</span>
+                                </button>
+
+                                {localApplyError && (
+                                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
+                                    {localApplyError}
+                                  </div>
+                                )}
+
+                                {localApplyResult && (
+                                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1.5">
+                                    <div className="font-bold flex items-center gap-1.5 text-emerald-800">
+                                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                      <span>Updated: {localApplyResult.filePath}</span>
+                                    </div>
+                                    <div className="text-[10px] text-emerald-700">
+                                      Type: <strong>{localApplyResult.projectType}</strong> • Backup saved: <code>{localApplyResult.backupPath}</code>
+                                    </div>
+                                    <ul className="text-[10px] text-emerald-900 list-disc pl-4 space-y-0.5">
+                                      {localApplyResult.patchSummary.slice(0, 4).map((p, i) => (
+                                        <li key={i}>{p}</li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* OPTION B: GITHUB AUTO-PR / COMMIT */}
+                            <form onSubmit={handleGithubDeploy} className="p-4 rounded-2xl bg-neutral-50 border border-neutral-200 space-y-3">
+                              <div className="flex items-center justify-between">
+                                <span className="inline-flex items-center gap-1.5 font-extrabold text-neutral-900 text-sm">
+                                  <GitBranch className="w-4 h-4 text-indigo-600" />
+                                  2. Push Directly to GitHub
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                                  Auto-Deploy Live
+                                </span>
+                              </div>
+
+                              <div className="space-y-2">
+                                <div>
+                                  <label className="block text-[10px] font-bold text-neutral-600 uppercase mb-0.5">GitHub Repo (owner/repo)</label>
+                                  <input
+                                    type="text"
+                                    value={ghRepo}
+                                    onChange={(e) => setGhRepo(e.target.value)}
+                                    placeholder="e.g. Rahulpure01/aanandi-technosoft"
+                                    required
+                                    className="w-full px-3 py-1.5 rounded-lg bg-white border border-neutral-200 text-xs text-neutral-900 focus:outline-none focus:border-indigo-500"
+                                  />
+                                </div>
+
+                                <div>
+                                  <label className="block text-[10px] font-bold text-neutral-600 uppercase mb-0.5">
+                                    GitHub Token (Never stored on server)
+                                  </label>
+                                  <input
+                                    type="password"
+                                    value={ghToken}
+                                    onChange={(e) => setGhToken(e.target.value)}
+                                    placeholder="ghp_... or github_pat_..."
+                                    required
+                                    className="w-full px-3 py-1.5 rounded-lg bg-white border border-neutral-200 text-xs text-neutral-900 focus:outline-none focus:border-indigo-500"
+                                  />
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-2">
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-neutral-600 uppercase mb-0.5">Mode</label>
+                                    <select
+                                      value={ghMode}
+                                      onChange={(e) => setGhMode(e.target.value)}
+                                      className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-neutral-200 text-xs text-neutral-900"
+                                    >
+                                      <option value="pr">Safe Pull Request</option>
+                                      <option value="direct">Direct Commit (Live)</option>
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-neutral-600 uppercase mb-0.5">File Path (Optional)</label>
+                                    <input
+                                      type="text"
+                                      value={ghFilePath}
+                                      onChange={(e) => setGhFilePath(e.target.value)}
+                                      placeholder="Auto-detect"
+                                      className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-neutral-200 text-xs text-neutral-900"
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+
+                              <button
+                                type="submit"
+                                disabled={ghDeploying}
+                                className="w-full py-2.5 px-4 rounded-xl bg-neutral-950 hover:bg-neutral-800 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-xs active:scale-95"
+                              >
+                                {ghDeploying ? <RefreshCw className="w-4 h-4 animate-spin" /> : <GitBranch className="w-4 h-4 text-indigo-400" />}
+                                <span>{ghDeploying ? 'Pushing to GitHub...' : ghMode === 'direct' ? '🚀 Commit Fix & Deploy Live' : '🚀 Create Pull Request on GitHub'}</span>
+                              </button>
+
+                              {ghDeployError && (
+                                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
+                                  {ghDeployError}
+                                </div>
+                              )}
+
+                              {ghDeployResult && (
+                                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1.5">
+                                  <div className="font-bold flex items-center justify-between text-emerald-800">
+                                    <span>✅ {ghDeployResult.mode === 'pr' ? `PR #${ghDeployResult.prNumber} Created!` : `Committed to ${ghDeployResult.branch}!`}</span>
+                                    <a
+                                      href={ghDeployResult.prUrl || ghDeployResult.commitUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 underline text-indigo-700 font-bold"
+                                    >
+                                      View on GitHub <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  </div>
+                                  <div className="text-[10px] text-emerald-700">
+                                    File: <code>{ghDeployResult.filePath}</code> ({ghDeployResult.projectType})
+                                  </div>
+                                </div>
+                              )}
+                            </form>
+                          </div>
                         </div>
                       )}
 

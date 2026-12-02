@@ -443,6 +443,365 @@ ${(assets.h2Headings || []).map((h) => `<h2>${h}</h2>`).join("\n")}`;
 }
 
 /**
+ * Shared helper that safely applies Title, Meta Description, Canonical, Robots, OpenGraph,
+ * and Schema.org JSON-LD inside <head> without disturbing app scripts or mount roots.
+ */
+function applyHeadSeoTags($, assets, siteUrl, brand, patchLog) {
+  if ($("head").length === 0) {
+    $("html").prepend("<head></head>");
+  }
+  const $head = $("head");
+
+  if ($("title").length > 0) {
+    $("title").first().text(assets.title || `${brand} - Official Platform`);
+    patchLog.push("Updated <title> tag with primary focus keyword");
+  } else {
+    $head.prepend(`\n  <title>${assets.title || `${brand} - Official Platform`}</title>`);
+    patchLog.push("Injected optimized <title> tag");
+  }
+
+  const metaDescSelector = $('meta[name="description"]');
+  if (metaDescSelector.length > 0) {
+    metaDescSelector.attr("content", assets.metaDescription || "");
+    patchLog.push("Updated meta description (140-160 chars action CTR)");
+  } else {
+    $head.append(`\n  <meta name="description" content="${(assets.metaDescription || "").replace(/"/g, "&quot;")}" />`);
+    patchLog.push("Injected high-CTR meta description");
+  }
+
+  const canonicalSelector = $('link[rel="canonical"]');
+  if (canonicalSelector.length > 0) {
+    canonicalSelector.attr("href", siteUrl);
+    patchLog.push(`Validated canonical link: ${siteUrl}`);
+  } else {
+    $head.append(`\n  <link rel="canonical" href="${siteUrl}" />`);
+    patchLog.push(`Injected self-referencing canonical tag: ${siteUrl}`);
+  }
+
+  if ($('meta[name="robots"]').length > 0) {
+    $('meta[name="robots"]').attr("content", "index, follow, max-image-preview:large, max-snippet:-1");
+  } else {
+    $head.append('\n  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />');
+  }
+  patchLog.push("Configured AI crawler & indexing robots directive");
+
+  const setOrAppendMeta = (prop, content) => {
+    const existing = $(`meta[property="${prop}"]`);
+    if (existing.length > 0) {
+      existing.attr("content", content);
+    } else {
+      $head.append(`\n  <meta property="${prop}" content="${(content || "").replace(/"/g, "&quot;")}" />`);
+    }
+  };
+  setOrAppendMeta("og:type", "website");
+  setOrAppendMeta("og:url", siteUrl);
+  setOrAppendMeta("og:title", assets.title || "");
+  setOrAppendMeta("og:description", assets.metaDescription || "");
+  patchLog.push("Injected Open Graph social sharing tags");
+
+  $('script[type="application/ld+json"]#omnirank-schema').remove();
+  const schemaStr = assets.schemaJsonLd
+    ? JSON.stringify(assets.schemaJsonLd, null, 2)
+    : "{}";
+  $head.append(`\n  <script type="application/ld+json" id="omnirank-schema">\n${schemaStr}\n  </script>\n`);
+  patchLog.push("Injected Schema.org JSON-LD (FAQPage/WebPage structured data)");
+}
+
+/**
+ * Safely patches an actual project's source `index.html` (from local disk or GitHub repo).
+ * Automatically detects React/Vite/Next source shells and ONLY patches <head> SEO/AEO/Schema
+ * without touching <div id="root"></div> or /src/main.jsx. For static HTML pages, also patches
+ * image alt attributes, primary <h1>, and AEO Direct Answer block.
+ */
+export function patchProjectIndexHtml(sourceHtml, assets = {}, siteUrl = "https://example.com", keyword = "") {
+  const raw = (sourceHtml || "").trim();
+  const kw = (keyword || assets.title || "Digital Solutions").trim();
+  const domain = siteUrl.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+  const brand = domain.split(".")[0]?.toUpperCase() || "OmniRank";
+  const patchLog = [];
+
+  if (!raw || !raw.includes("<html")) {
+    throw new Error("Target file does not contain valid HTML (<html> tag missing).");
+  }
+
+  const $ = cheerio.load(raw, { decodeEntities: false });
+
+  const hasEmptySpaRoot =
+    ($("#root").length > 0 && $("#root").children().length === 0) ||
+    ($("#app").length > 0 && $("#app").children().length === 0) ||
+    ($("#__next").length > 0 && $("#__next").children().length === 0);
+  const hasViteDevScript = $('script[type="module"][src*="/src/"]').length > 0;
+  const isSpaSourceShell = hasEmptySpaRoot || hasViteDevScript;
+
+  applyHeadSeoTags($, assets, siteUrl, brand, patchLog);
+
+  if (isSpaSourceShell) {
+    patchLog.push("Detected React / Vite / SPA source shell — preserved <div id=\"root\"> and app scripts safely");
+    return {
+      patchedHtml: $.html(),
+      projectType: "react-spa-source",
+      patchSummary: patchLog,
+    };
+  }
+
+  // Static HTML project: also patch missing image alt tags, H1 alignment, and AEO Direct Answer snippet
+  let patchedImagesCount = 0;
+  $("img").each((idx, el) => {
+    const $img = $(el);
+    if (!($img.attr("alt") || "").trim()) {
+      const src = $img.attr("src") || "";
+      const filename = src.split("/").pop()?.split("?")[0]?.replace(/[-_.]+/g, " ")?.trim() || "";
+      $img.attr("alt", filename && filename.length > 3 ? `${kw} - ${filename}` : `${kw} visual asset ${idx + 1}`);
+      patchedImagesCount++;
+    }
+  });
+  if (patchedImagesCount > 0) {
+    patchLog.push(`Injected descriptive alt text on ${patchedImagesCount} images`);
+  }
+
+  if ($("h1").length === 0 && $("body").length > 0) {
+    const container = $("main").length > 0 ? $("main").first() : $("body");
+    container.prepend(`\n<h1 class="omnirank-primary-heading">${assets.h1 || kw}</h1>\n`);
+    patchLog.push(`Injected primary <h1> heading`);
+  }
+
+  if (assets.directAnswerSnippet && $("body").length > 0) {
+    $(".omnirank-direct-answer").remove();
+    const directBox = `\n<div class="omnirank-direct-answer" style="max-width: 80rem; margin: 20px auto; padding: 0 16px; box-sizing: border-box;">
+  <section style="border: 1px solid rgba(124, 58, 237, 0.25); border-left: 4px solid #7c3aed; background: rgba(124, 58, 237, 0.05); padding: 18px 22px; border-radius: 8px; font-family: system-ui, -apple-system, sans-serif;">
+    <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #7c3aed; letter-spacing: 0.5px; margin-bottom: 6px;">
+      ⚡ Direct Answer (Optimized for Voice Search &amp; AI Position 0)
+    </div>
+    <p style="font-size: 1rem; line-height: 1.6; font-weight: 500; margin: 0;">${assets.directAnswerSnippet}</p>
+  </section>
+</div>\n`;
+    const mainSections = $("main > section");
+    if (mainSections.length >= 2) {
+      mainSections.first().after(directBox);
+    } else if ($("main").length > 0) {
+      $("main").first().append(directBox);
+    } else if ($("h1").length > 0) {
+      $("h1").first().after(directBox);
+    } else {
+      $("body").prepend(directBox);
+    }
+    patchLog.push("Embedded AEO Position-0 Direct Answer box into static HTML body");
+  }
+
+  return {
+    patchedHtml: $.html(),
+    projectType: "static-html",
+    patchSummary: patchLog,
+  };
+}
+
+function escapeHtmlAttr(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/**
+ * Safely finds the matching closing brace index for a JS/TS object literal starting at `openBraceIdx`.
+ */
+function findBalancedBraceEnd(code, openBraceIdx) {
+  let depth = 0;
+  let quote = null;
+  for (let i = openBraceIdx; i < code.length; i++) {
+    const ch = code[i];
+    const prev = code[i - 1];
+    if (quote) {
+      if (ch === quote && prev !== "\\") quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Patches ANY framework/language layout or entry file safely without breaking syntax:
+ * - Next.js App Router (layout.tsx / layout.jsx) & Pages Router (_document.tsx / _document.jsx)
+ * - PHP / WordPress (header.php / index.php)
+ * - Laravel Blade (.blade.php)
+ * - Python Django / Flask / Jinja2 (templates/base.html)
+ * - Ruby on Rails (.html.erb) & Astro (.astro)
+ * - React Vite / Vue / Angular / Svelte / Static HTML (index.html)
+ */
+export function patchProjectSourceFile(sourceCode, fileNameOrPath = "index.html", assets = {}, siteUrl = "https://example.com", keyword = "") {
+  const raw = String(sourceCode || "");
+  const lowerPath = String(fileNameOrPath || "index.html").toLowerCase();
+  const domain = siteUrl.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+  const brand = domain.split(".")[0]?.toUpperCase() || "OmniRank";
+  const title = assets.title || `${brand} - Official Platform`;
+  const desc = assets.metaDescription || "";
+  const schemaJson = JSON.stringify(assets.schemaJsonLd || {});
+  const patchLog = [];
+
+  if (!raw.trim()) {
+    throw new Error("Target file is empty.");
+  }
+
+  // 1. Next.js / React JSX / TSX layout or _document files
+  const isJsxModule = /\.(tsx|jsx|ts|js)$/i.test(lowerPath);
+  if (isJsxModule) {
+    let updated = raw;
+    const isTs = /\.(tsx|ts)$/i.test(lowerPath);
+
+    // Strip any old omnirank-schema script or SEO comment block in JSX
+    updated = updated.replace(/\s*\{\/\*\s*OmniRank SEO Start\s*\*\/\}[\s\S]*?\{\/\*\s*OmniRank SEO End\s*\*\/\}\s*/g, "\n");
+    updated = updated.replace(/\s*<script[^>]*id=["']omnirank-schema["'][^>]*\/>\s*/g, "\n");
+
+    const schemaJsxTag = `<script id="omnirank-schema" type="application/ld+json" dangerouslySetInnerHTML={{ __html: ${JSON.stringify(schemaJson)} }} />`;
+
+    if (/<Head[\s>]/i.test(updated)) {
+      // Next.js Pages Router (_document) or custom <head> in JSX
+      const seoJsxBlock = [
+        `{/* OmniRank SEO Start */}`,
+        `<title>${title.replace(/[<>{}]/g, "")}</title>`,
+        `<meta name="description" content="${escapeHtmlAttr(desc)}" />`,
+        `<link rel="canonical" href="${escapeHtmlAttr(siteUrl)}" />`,
+        `<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />`,
+        `<meta property="og:type" content="website" />`,
+        `<meta property="og:url" content="${escapeHtmlAttr(siteUrl)}" />`,
+        `<meta property="og:title" content="${escapeHtmlAttr(title)}" />`,
+        `<meta property="og:description" content="${escapeHtmlAttr(desc)}" />`,
+        schemaJsxTag,
+        `{/* OmniRank SEO End */}`,
+      ].map((l) => `        ${l}`).join("\n");
+
+      // Remove plain existing <title> / meta description inside JSX if static string
+      updated = updated.replace(/<title>[^<>{}]*<\/title>\s*/gi, "");
+      updated = updated.replace(/<meta\s+name=["']description["'][^>]*\/?>\s*/gi, "");
+      updated = updated.replace(/<\/Head>/i, `\n${seoJsxBlock}\n      </Head>`);
+      patchLog.push("Updated Next.js <Head> with JSX-safe SEO, OpenGraph, Canonical & JSON-LD Schema");
+    } else {
+      // Next.js App Router (layout.tsx / layout.jsx) using `export const metadata`
+      const metadataObjCode = [
+        `export const metadata${isTs && /import\s+type\s+\{[^}]*Metadata[^}]*\}/.test(updated) ? ": Metadata" : ""} = {`,
+        `  title: ${JSON.stringify(title)},`,
+        `  description: ${JSON.stringify(desc)},`,
+        `  alternates: { canonical: ${JSON.stringify(siteUrl)} },`,
+        `  robots: { index: true, follow: true },`,
+        `  openGraph: {`,
+        `    title: ${JSON.stringify(title)},`,
+        `    description: ${JSON.stringify(desc)},`,
+        `    url: ${JSON.stringify(siteUrl)},`,
+        `    type: "website",`,
+        `  },`,
+        `};`,
+      ].join("\n");
+
+      const metaMatch = updated.match(/export\s+const\s+metadata(?:\s*:\s*[^=]+)?\s*=\s*\{/);
+      if (metaMatch && metaMatch.index !== undefined) {
+        const braceStart = updated.indexOf("{", metaMatch.index);
+        const braceEnd = findBalancedBraceEnd(updated, braceStart);
+        if (braceEnd !== -1) {
+          let afterEnd = braceEnd + 1;
+          if (updated[afterEnd] === ";") afterEnd++;
+          updated = updated.slice(0, metaMatch.index) + metadataObjCode + updated.slice(afterEnd);
+          patchLog.push("Updated Next.js App Router `export const metadata` object");
+        }
+      } else if (/export\s+default\s+/.test(updated)) {
+        updated = updated.replace(/export\s+default\s+/, `${metadataObjCode}\n\nexport default `);
+        patchLog.push("Injected Next.js App Router `export const metadata` object");
+      }
+
+      if (/<body[^>]*>/i.test(updated)) {
+        updated = updated.replace(/(<body[^>]*>)/i, `$1\n        ${schemaJsxTag}`);
+        patchLog.push("Injected Schema.org JSON-LD via JSX-safe dangerouslySetInnerHTML inside layout");
+      }
+    }
+
+    return {
+      patchedHtml: updated,
+      projectType: "nextjs-jsx-tsx",
+      patchSummary: patchLog,
+    };
+  }
+
+  // 2. Server-side templates (PHP, Laravel Blade, Django/Jinja2, Ruby ERB, Astro, Handlebars)
+  const isServerTemplate =
+    /\.(php|erb|astro|ejs|hbs)$/i.test(lowerPath) ||
+    lowerPath.endsWith(".blade.php") ||
+    /<\?php|@yield\s*\(|@extends\s*\(|\{%|<%=/.test(raw);
+
+  if (isServerTemplate) {
+    let updated = raw;
+
+    // Idempotent cleanup of prior OmniRank template block
+    updated = updated.replace(/\s*<!--\s*OmniRank Auto-SEO Start\s*-->[\s\S]*?<!--\s*OmniRank Auto-SEO End\s*-->\s*/g, "\n");
+
+    const seoHtmlBlock = [
+      `  <!-- OmniRank Auto-SEO Start -->`,
+      `  <meta name="description" content="${escapeHtmlAttr(desc)}" />`,
+      `  <link rel="canonical" href="${escapeHtmlAttr(siteUrl)}" />`,
+      `  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />`,
+      `  <meta property="og:type" content="website" />`,
+      `  <meta property="og:url" content="${escapeHtmlAttr(siteUrl)}" />`,
+      `  <meta property="og:title" content="${escapeHtmlAttr(title)}" />`,
+      `  <meta property="og:description" content="${escapeHtmlAttr(desc)}" />`,
+      `  <script type="application/ld+json" id="omnirank-schema">\n${JSON.stringify(assets.schemaJsonLd || {}, null, 2)}\n  </script>`,
+      `  <!-- OmniRank Auto-SEO End -->`,
+    ].join("\n");
+
+    // Only update static <title> when it doesn't contain dynamic server expressions (<?php, {{, {%, <%)
+    const titleRegex = /<title>([\s\S]*?)<\/title>/i;
+    const titleMatch = updated.match(titleRegex);
+    if (titleMatch && !/<\?php|\{\{|\{%|<%/.test(titleMatch[1])) {
+      updated = updated.replace(titleRegex, `<title>${escapeHtmlAttr(title)}</title>`);
+      patchLog.push("Updated static <title> while preserving server template syntax");
+    } else if (!titleMatch && /<head[^>]*>/i.test(updated)) {
+      updated = updated.replace(/(<head[^>]*>)/i, `$1\n  <title>${escapeHtmlAttr(title)}</title>`);
+      patchLog.push("Injected <title> tag inside <head>");
+    }
+
+    // Remove static meta description/canonical if non-dynamic to avoid duplicates
+    updated = updated.replace(/<meta\s+name=["']description["']\s+content=["'][^<>{}%?]*["'][^>]*\/?>\s*/gi, "");
+    updated = updated.replace(/<link\s+rel=["']canonical["']\s+href=["'][^<>{}%?]*["'][^>]*\/?>\s*/gi, "");
+
+    if (/<\/head>/i.test(updated)) {
+      updated = updated.replace(/<\/head>/i, `${seoHtmlBlock}\n</head>`);
+    } else if (/<head[^>]*>/i.test(updated)) {
+      updated = updated + `\n${seoHtmlBlock}\n`;
+    } else {
+      updated = `${seoHtmlBlock}\n` + updated;
+    }
+
+    const templateType = lowerPath.endsWith(".blade.php")
+      ? "laravel-blade"
+      : lowerPath.endsWith(".php")
+        ? "php-wordpress-template"
+        : lowerPath.endsWith(".erb")
+          ? "rails-erb"
+          : lowerPath.endsWith(".astro")
+            ? "astro-layout"
+            : "django-jinja-template";
+
+    patchLog.push(`Safely patched ${templateType} without altering server-side template tags`);
+
+    return {
+      patchedHtml: updated,
+      projectType: templateType,
+      patchSummary: patchLog,
+    };
+  }
+
+  // 3. Standard HTML / React Vite / Vue / Angular / Svelte entry HTML
+  return patchProjectIndexHtml(raw, assets, siteUrl, keyword);
+}
+
+/**
  * Automatically patches and writes the entire HTML webpage.
  * Injects Title, Meta Description, Canonical, Schema JSON-LD, Robots, OpenGraph,
  * fixes ALL missing image alt attributes, optimizes H1, and embeds AEO Direct Answer.
@@ -657,65 +1016,8 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
     }
   }
 
-  // 2. Patch or Insert <title>
-  if ($("title").length > 0) {
-    $("title").first().text(assets.title || `${brand} - Official Platform`);
-    patchLog.push(`Updated <title> tag with primary focus keyword`);
-  } else {
-    $head.prepend(`<title>${assets.title || `${brand} - Official Platform`}</title>`);
-    patchLog.push(`Injected optimized <title> tag`);
-  }
-
-  // 3. Patch or Insert <meta name="description">
-  const metaDescSelector = $('meta[name="description"]');
-  if (metaDescSelector.length > 0) {
-    metaDescSelector.attr("content", assets.metaDescription);
-    patchLog.push(`Updated meta description (140-160 chars action CTR)`);
-  } else {
-    $head.append(`<meta name="description" content="${assets.metaDescription || ""}">`);
-    patchLog.push(`Injected high-CTR meta description`);
-  }
-
-  // 4. Patch or Insert <link rel="canonical">
-  const canonicalSelector = $('link[rel="canonical"]');
-  if (canonicalSelector.length > 0) {
-    canonicalSelector.attr("href", siteUrl);
-    patchLog.push(`Validated canonical link: ${siteUrl}`);
-  } else {
-    $head.append(`<link rel="canonical" href="${siteUrl}">`);
-    patchLog.push(`Injected self-referencing canonical tag: ${siteUrl}`);
-  }
-
-  // 5. Injects Robots Meta for Search Crawlers & AI Indexing
-  if ($('meta[name="robots"]').length > 0) {
-    $('meta[name="robots"]').attr("content", "index, follow, max-image-preview:large, max-snippet:-1");
-  } else {
-    $head.append('<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">');
-  }
-  patchLog.push("Configured AI crawler & indexing robots directive");
-
-  // 6. Patch Open Graph Tags
-  const setOrAppendMeta = (prop, content) => {
-    const existing = $(`meta[property="${prop}"]`);
-    if (existing.length > 0) {
-      existing.attr("content", content);
-    } else {
-      $head.append(`<meta property="${prop}" content="${content}">`);
-    }
-  };
-  setOrAppendMeta("og:type", "website");
-  setOrAppendMeta("og:url", siteUrl);
-  setOrAppendMeta("og:title", assets.title || "");
-  setOrAppendMeta("og:description", assets.metaDescription || "");
-  patchLog.push("Injected Open Graph social sharing tags");
-
-  // 7. Inject Schema JSON-LD
-  $('script[type="application/ld+json"]#omnirank-schema').remove();
-  const schemaStr = assets.schemaJsonLd
-    ? JSON.stringify(assets.schemaJsonLd, null, 2)
-    : "{}";
-  $head.append(`\n  <script type="application/ld+json" id="omnirank-schema">\n${schemaStr}\n  </script>\n`);
-  patchLog.push("Injected Schema.org JSON-LD (FAQPage/WebPage structured data)");
+  // 2-7. Apply shared <head> SEO, Meta, Canonical, Robots, OpenGraph & Schema JSON-LD
+  applyHeadSeoTags($, assets, siteUrl, brand, patchLog);
 
   // 8. Patch <body>
   if ($("body").length === 0) {
