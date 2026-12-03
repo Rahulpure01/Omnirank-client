@@ -66,7 +66,8 @@ export function scoreHtmlDeterministically(html, siteUrl = "https://example.com"
   const ogTitle = $('meta[property="og:title"]').attr("content")?.trim() || "";
   const ogDesc = $('meta[property="og:description"]').attr("content")?.trim() || "";
   const ogType = $('meta[property="og:type"]').attr("content")?.trim() || "";
-  const ogCount = [ogTitle, ogDesc, ogType].filter(Boolean).length;
+  const ogUrl = $('meta[property="og:url"]').attr("content")?.trim() || "";
+  const ogCount = [ogTitle, ogDesc, ogType, ogUrl].filter(Boolean).length;
 
   const images = $("img");
   const totalImages = images.length;
@@ -83,33 +84,38 @@ export function scoreHtmlDeterministically(html, siteUrl = "https://example.com"
   const schemaJsonText = JSON.stringify(jsonLdScripts).toLowerCase();
   const hasFaqOrWebPageSchema =
     schemaJsonText.includes("faqpage") ||
-    schemaJsonText.includes("webpage") ||
     schemaJsonText.includes("acceptedanswer") ||
-    schemaJsonText.includes("organization");
+    schemaJsonText.includes("webpage");
+  const hasAnySchema = jsonLdScripts.length > 0;
 
   const directAnswerEl = $(".omnirank-direct-answer, [data-omnirank-aeo]");
-  const directAnswerRawText = directAnswerEl.clone().children("div").first().remove().end().text().trim() || directAnswerEl.text().trim();
+  const directAnswerRawText =
+    directAnswerEl.find("p").first().text().trim() ||
+    directAnswerEl.clone().children("div").first().remove().end().text().trim() ||
+    directAnswerEl.text().trim();
   const directAnswerWords = directAnswerRawText.split(/\s+/).filter(Boolean).length;
 
   const $bodyClone = cheerio.load(raw || "<html><body></body></html>");
   $bodyClone("script,style,noscript,svg").remove();
   const bodyText = $bodyClone("body").text().replace(/\s+/g, " ").trim();
   const bodyWordsCount = bodyText.split(/\s+/).filter(Boolean).length;
+  const hasTemplateNoise = /\{\{[^}]+\}\}/.test(bodyText);
 
   const checks = [];
 
-  // --- SEO (max 100) ---
+  // --- SEO (max 100) --- STRICT INDUSTRY LIMITS ---
   let seo = 0;
-  if (title.length >= 10) {
-    seo += 15;
-    if (title.length >= 30 && title.length <= 68) {
-      seo += 10;
-      checks.push({ check: "Title Tag Present & Optimal Length", passed: true, score: "+25 pts", detail: `"${title}" (${title.length} chars)` });
-    } else {
-      checks.push({ check: "Title Tag Length Suboptimal", passed: false, score: "+15/25 pts", detail: `"${title}" (${title.length} chars; ideal 30-65)` });
-    }
+  if (title.length >= 30 && title.length <= 60) {
+    seo += 25;
+    checks.push({ check: "Title Tag Optimal (30-60 chars)", passed: true, score: "+25 pts", detail: `"${title}" (${title.length} chars)` });
+  } else if (title.length > 60) {
+    seo += 12;
+    checks.push({ check: "Title Exceeds 60-Char Google Limit", passed: false, score: "+12/25 pts", detail: `"${title}" (${title.length} chars — max 60 allowed)` });
+  } else if (title.length >= 10) {
+    seo += 12;
+    checks.push({ check: "Title Too Short (< 30 chars)", passed: false, score: "+12/25 pts", detail: `"${title}" (${title.length} chars; target 30-60)` });
   } else {
-    checks.push({ check: "Title Tag Missing or Too Short", passed: false, score: "0/25 pts", detail: title || "No <title> found" });
+    checks.push({ check: "Title Tag Missing", passed: false, score: "0/25 pts", detail: title || "No <title> found" });
   }
 
   if (matchesKwOrBrand(title)) {
@@ -119,24 +125,25 @@ export function scoreHtmlDeterministically(html, siteUrl = "https://example.com"
     checks.push({ check: "Keyword / Brand Missing in Title", passed: false, score: "0/10 pts", detail: `Target "${keyword || brand}" missing from <title>` });
   }
 
-  if (metaDesc.length >= 30) {
-    seo += 15;
-    if (metaDesc.length >= 100 && metaDesc.length <= 175) {
-      seo += 10;
-      checks.push({ check: "Meta Description Optimal (100-170 chars)", passed: true, score: "+25 pts", detail: `${metaDesc.length} chars configured` });
-    } else {
-      checks.push({ check: "Meta Description Length Suboptimal", passed: false, score: "+15/25 pts", detail: `${metaDesc.length} chars (ideal 120-160)` });
-    }
+  if (metaDesc.length >= 120 && metaDesc.length <= 160) {
+    seo += 25;
+    checks.push({ check: "Meta Description Optimal (120-160 chars)", passed: true, score: "+25 pts", detail: `${metaDesc.length} chars configured` });
+  } else if (metaDesc.length >= 30) {
+    seo += 12;
+    checks.push({ check: "Meta Description Length Out of 120-160 Range", passed: false, score: "+12/25 pts", detail: `${metaDesc.length} chars (strict max 160 chars)` });
   } else {
     checks.push({ check: "Meta Description Missing", passed: false, score: "0/25 pts", detail: "No <meta name='description'> tag found" });
   }
 
   if (matchesKwOrBrand(metaDesc)) seo += 5;
 
-  if (h1.length >= 5) {
-    seo += 10;
-    if (h1Count === 1) seo += 5;
-    checks.push({ check: "Primary H1 Heading", passed: true, score: h1Count === 1 ? "+15 pts" : "+10/15 pts", detail: `"${h1.slice(0, 70)}" (${h1Count} H1)` });
+  // STRICT H1 Check: 2+ H1 tags MUST FAIL!
+  if (h1.length >= 5 && h1Count === 1) {
+    seo += 15;
+    checks.push({ check: "Single Primary H1 Heading (Exactly 1 H1)", passed: true, score: "+15 pts", detail: `"${h1.slice(0, 70)}" (1 H1)` });
+  } else if (h1Count > 1) {
+    seo += 5;
+    checks.push({ check: `Multiple H1 Tags Found (${h1Count} H1 — Strict Fail)`, passed: false, score: "+5/15 pts", detail: `${h1Count} H1 tags detected; only 1 primary H1 is allowed` });
   } else {
     checks.push({ check: "Primary H1 Heading Missing", passed: false, score: "0/15 pts", detail: "No <h1> found in DOM" });
   }
@@ -162,27 +169,29 @@ export function scoreHtmlDeterministically(html, siteUrl = "https://example.com"
     });
   }
 
-  // --- AEO (max 100) ---
+  // --- AEO (max 100) --- STRICT 45-55 WORDS DIRECT ANSWER ---
   let aeo = 0;
-  if (directAnswerWords >= 28) {
-    const snippetPts = directAnswerWords >= 38 && directAnswerWords <= 75 ? 35 : 28;
-    aeo += snippetPts;
-    checks.push({ check: "AEO Position-0 Direct Answer Block", passed: true, score: `+${snippetPts} pts`, detail: `${directAnswerWords} words embedded in body` });
+  if (directAnswerWords >= 45 && directAnswerWords <= 55) {
+    aeo += 35;
+    checks.push({ check: "AEO Direct Answer Block (Strict 45-55 Words)", passed: true, score: "+35 pts", detail: `${directAnswerWords} words embedded in body` });
+  } else if (directAnswerWords > 0) {
+    aeo += 18;
+    checks.push({ check: "AEO Direct Answer Word Count Out of 45-55 Range", passed: false, score: "+18/35 pts", detail: `${directAnswerWords} words (strict target: 45-55 words)` });
   } else if ($("main p, article p").first().text().trim().split(/\s+/).filter(Boolean).length >= 20) {
-    aeo += 15;
-    checks.push({ check: "AEO Position-0 Direct Answer Block", passed: false, score: "+15/35 pts", detail: "Dedicated Position-0 Direct Answer box not present" });
+    aeo += 12;
+    checks.push({ check: "AEO Position-0 Direct Answer Block", passed: false, score: "+12/35 pts", detail: "Dedicated 45-55 word Position-0 Direct Answer box not present" });
   } else {
     checks.push({ check: "AEO Position-0 Direct Answer Block", passed: false, score: "0/35 pts", detail: "Missing concise direct answer snippet" });
   }
 
-  if (jsonLdScripts.length > 0) {
+  if (hasAnySchema) {
     aeo += 25;
     if (hasFaqOrWebPageSchema) aeo += 20;
     checks.push({
       check: "Schema.org JSON-LD Structured Data",
       passed: hasFaqOrWebPageSchema,
       score: hasFaqOrWebPageSchema ? "+45 pts" : "+25/45 pts",
-      detail: `${jsonLdScripts.length} valid JSON-LD script(s)${hasFaqOrWebPageSchema ? " incl. WebPage/FAQ/Org" : ""}`,
+      detail: `${jsonLdScripts.length} valid JSON-LD script(s)${hasFaqOrWebPageSchema ? " incl. WebPage/FAQPage" : " (missing WebPage/FAQPage schema)"}`,
     });
   } else {
     checks.push({ check: "Schema.org JSON-LD Missing", passed: false, score: "0/45 pts", detail: "No structured data found" });
@@ -192,31 +201,45 @@ export function scoreHtmlDeterministically(html, siteUrl = "https://example.com"
     aeo += 20;
   }
 
-  // --- GEO (max 100) ---
+  // --- GEO (max 100) --- STRICT GENERATIVE ENGINE SIGNALS (NO LOOSE 100s) ---
   let geo = 0;
   const robotsLower = robots.toLowerCase();
   if (robots && !robotsLower.includes("noindex")) {
-    geo += robotsLower.includes("max-snippet:-1") ? 20 : 15;
-    checks.push({ check: "AI Crawler & Robots Indexing Directive", passed: true, score: `+${robotsLower.includes("max-snippet:-1") ? 20 : 15} pts`, detail: robots });
-  } else if (!robots) {
-    geo += 8;
-    checks.push({ check: "AI Crawler Meta Robots", passed: false, score: "+8/20 pts", detail: "No <meta name='robots' content='index, follow, max-snippet:-1'> found" });
+    const rPts = robotsLower.includes("max-snippet:-1") ? 15 : 10;
+    geo += rPts;
+    checks.push({ check: "AI Crawler & Robots Indexing Directive", passed: robotsLower.includes("max-snippet:-1"), score: `+${rPts}/15 pts`, detail: robots });
+  } else {
+    checks.push({ check: "AI Crawler Meta Robots Incomplete", passed: false, score: "0/15 pts", detail: "Missing <meta name='robots' content='index, follow, max-snippet:-1'>" });
   }
 
-  const ogPts = Math.round((ogCount / 3) * 20);
+  const ogPts = Math.round((ogCount / 4) * 15);
   geo += ogPts;
   checks.push({
-    check: "OpenGraph Social & Entity Tags",
-    passed: ogCount >= 2,
-    score: `+${ogPts}/20 pts`,
-    detail: ogCount > 0 ? `${ogCount}/3 OpenGraph tags configured` : "Missing og:title, og:description, og:type",
+    check: "OpenGraph Social & Entity Tags (4/4)",
+    passed: ogCount >= 4,
+    score: `+${ogPts}/15 pts`,
+    detail: ogCount > 0 ? `${ogCount}/4 OpenGraph tags (type, url, title, description)` : "Missing OpenGraph tags",
   });
 
-  if (hasFaqOrWebPageSchema) geo += 25;
-  else if (jsonLdScripts.length > 0) geo += 15;
+  if (hasFaqOrWebPageSchema) geo += 20;
+  else if (hasAnySchema) geo += 10;
 
-  if (bodyWordsCount >= 120) geo += 20;
-  else if (bodyWordsCount >= 40) geo += 10;
+  if (directAnswerWords >= 45 && directAnswerWords <= 55) {
+    geo += 20;
+  } else if ($("details").length >= 2) {
+    geo += 12;
+  } else {
+    checks.push({ check: "Visible LLM Q&A / Direct Citation Block", passed: false, score: "0/20 pts", detail: "Missing visible 45-55 word Q&A summary block matching schema" });
+  }
+
+  if (bodyWordsCount >= 250 && !hasTemplateNoise) {
+    geo += 15;
+  } else if (bodyWordsCount >= 120) {
+    geo += 8;
+    if (hasTemplateNoise) {
+      checks.push({ check: "Unrendered Template Tokens in Body", passed: false, score: "+8/15 pts", detail: "Body contains raw placeholder tokens like {{...}}" });
+    }
+  }
 
   if (matchesKwOrBrand(bodyText) && matchesKwOrBrand(`${h1} ${title}`)) geo += 15;
   else if (matchesKwOrBrand(bodyText) || matchesKwOrBrand(`${h1} ${title}`)) geo += 8;
@@ -262,34 +285,34 @@ export function compareBeforeAfterHtml(beforeHtml, afterHtml, siteUrl = "https:/
 
   const tagDiff = [
     {
-      field: "Title Tag",
+      field: "Title Tag (<= 60 chars)",
       before: b.title ? `${b.title} (${b.titleLength} chars)` : "Missing",
       after: a.title ? `${a.title} (${a.titleLength} chars)` : "Missing",
-      improved: a.titleLength >= 30 && (b.title !== a.title || b.titleLength < 30),
+      improved: a.titleLength >= 30 && a.titleLength <= 60 && (b.titleLength > 60 || b.titleLength < 30 || a.title !== b.title),
     },
     {
-      field: "Meta Description",
+      field: "Meta Description (<= 160 chars)",
       before: b.metaDescription ? `${b.metaDescription.slice(0, 85)}... (${b.metaLength} chars)` : "Missing",
       after: a.metaDescription ? `${a.metaDescription.slice(0, 85)}... (${a.metaLength} chars)` : "Missing",
-      improved: a.metaLength >= 100 && (b.metaDescription !== a.metaDescription || b.metaLength < 100),
+      improved: a.metaLength >= 120 && a.metaLength <= 160 && (b.metaLength > 160 || b.metaLength < 120 || a.metaDescription !== b.metaDescription),
     },
     {
-      field: "Primary H1",
-      before: b.h1 || "Missing",
-      after: a.h1 || "Missing",
-      improved: Boolean(a.h1) && (!b.h1 || b.h1 !== a.h1),
+      field: "Primary H1 (Single H1)",
+      before: b.h1 ? `${b.h1} (${b.h1Count} H1)` : `Missing (0 H1)`,
+      after: a.h1 ? `${a.h1} (${a.h1Count} H1)` : `Missing (0 H1)`,
+      improved: a.h1Count === 1 && (b.h1Count !== 1 || a.h1 !== b.h1),
     },
     {
       field: "Image Alt Tags",
       before: b.totalImages === 0 ? "0 images" : `${b.missingAltCount} missing / ${b.totalImages} total`,
       after: a.totalImages === 0 ? "0 images" : `${a.missingAltCount} missing / ${a.totalImages} total`,
-      improved: a.missingAltCount < b.missingAltCount || (a.totalImages > 0 && a.missingAltCount === 0),
+      improved: a.missingAltCount < b.missingAltCount || (b.missingAltCount > 0 && a.missingAltCount === 0),
     },
     {
-      field: "AEO Position-0 Answer Box",
+      field: "AEO Answer Box (45-55 words)",
       before: b.directAnswerWords > 0 ? `${b.directAnswerWords} words` : "Missing",
       after: a.directAnswerWords > 0 ? `${a.directAnswerWords} words embedded` : "Missing",
-      improved: a.directAnswerWords >= 28 && b.directAnswerWords === 0,
+      improved: a.directAnswerWords >= 45 && a.directAnswerWords <= 55 && (b.directAnswerWords < 45 || b.directAnswerWords > 55),
     },
     {
       field: "Schema JSON-LD",
@@ -299,8 +322,8 @@ export function compareBeforeAfterHtml(beforeHtml, afterHtml, siteUrl = "https:/
     },
     {
       field: "AI Robots & OpenGraph",
-      before: `${b.robots || "No robots meta"} • ${b.ogCount}/3 OG tags`,
-      after: `${a.robots || "Configured"} • ${a.ogCount}/3 OG tags`,
+      before: `${b.robots || "No robots meta"} • ${b.ogCount}/4 OG tags`,
+      after: `${a.robots || "Configured"} • ${a.ogCount}/4 OG tags`,
       improved: a.ogCount > b.ogCount || (!b.robots && Boolean(a.robots)),
     },
   ];
@@ -308,7 +331,8 @@ export function compareBeforeAfterHtml(beforeHtml, afterHtml, siteUrl = "https:/
   const delta = afterEval.scores.overall - beforeEval.scores.overall;
 
   return {
-    verified: true,
+    verified: false,
+    verificationType: "simulated-draft",
     timestamp: new Date().toISOString(),
     before: beforeEval.scores,
     after: afterEval.scores,
@@ -316,8 +340,8 @@ export function compareBeforeAfterHtml(beforeHtml, afterHtml, siteUrl = "https:/
     tagDiff,
     checks: afterEval.checks,
     verdict: delta > 0
-      ? `Real DOM check verified: Score increased from ${beforeEval.scores.overall} to ${afterEval.scores.overall}/100 (+${delta} pts).`
-      : `Real DOM check verified at ${afterEval.scores.overall}/100 across SEO, AEO, and GEO.`,
+      ? `Draft HTML simulation: Score improved from ${beforeEval.scores.overall} to ${afterEval.scores.overall}/100 (+${delta} pts). Deploy to verify live URL.`
+      : `Draft HTML check: ${afterEval.scores.overall}/100 across SEO, AEO, and GEO.`,
   };
 }
 
@@ -339,15 +363,15 @@ export function evaluateOptimizedAssets(assets, keyword, initialScores = {}) {
   if (title.toLowerCase().includes(kw)) seo += 10;
   else feedback.push("Title does not explicitly contain target keyword.");
 
-  if (title.length >= 40 && title.length <= 65) seo += 8;
-  else if (title.length > 65) {
+  if (title.length >= 30 && title.length <= 60) seo += 8;
+  else if (title.length > 60) {
     seo -= 4;
-    feedback.push("Title exceeds 65 characters and may truncate in Google SERPs.");
+    feedback.push("Title exceeds 60 characters and will truncate in Google SERPs.");
   }
 
   if (desc.toLowerCase().includes(kw)) seo += 5;
-  if (desc.length >= 120 && desc.length <= 165) seo += 7;
-  else feedback.push("Meta description should ideally be 120-160 characters.");
+  if (desc.length >= 120 && desc.length <= 160) seo += 7;
+  else feedback.push("Meta description must be 120-160 characters.");
 
   if (h1 && h1.toLowerCase().includes(kw)) seo += 5;
   if (h2s.length >= 3) seo += 5;
@@ -359,11 +383,11 @@ export function evaluateOptimizedAssets(assets, keyword, initialScores = {}) {
   const snippet = (assets.directAnswerSnippet || "").trim();
   const words = snippet.split(/\s+/).filter(Boolean);
 
-  if (words.length >= 40 && words.length <= 58) {
+  if (words.length >= 45 && words.length <= 55) {
     aeo += 16;
-  } else if (words.length >= 30 && words.length <= 70) {
+  } else if (words.length >= 35 && words.length <= 65) {
     aeo += 8;
-    feedback.push(`Direct answer snippet is ${words.length} words (ideal: 45-55 words for Voice/Position 0).`);
+    feedback.push(`Direct answer snippet is ${words.length} words (strict target: 45-55 words).`);
   } else {
     feedback.push("Direct answer snippet length suboptimal for voice answer snippets.");
   }
@@ -443,8 +467,161 @@ ${(assets.h2Headings || []).map((h) => `<h2>${h}</h2>`).join("\n")}`;
 }
 
 /**
- * Shared helper that safely applies Title, Meta Description, Canonical, Robots, OpenGraph,
- * and Schema.org JSON-LD inside <head> without disturbing app scripts or mount roots.
+ * Strictly clamps a string to <= maxLen characters on a clean word boundary.
+ */
+export function clampMaxChars(text, maxLen) {
+  const cleaned = String(text || "").replace(/\s+/g, " ").trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  let cut = cleaned.slice(0, maxLen).replace(/\s+\S*$/, "").trim();
+  cut = cut.replace(/[\|\-–:,;]+$/, "").trim();
+  return cut || cleaned.slice(0, maxLen).trim();
+}
+
+/**
+ * Strictly enforces 45-55 word count for AEO Direct Answer snippets.
+ */
+export function clampSnippetWords(text, kw = "solutions", brand = "OmniRank") {
+  let words = String(text || "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  if (words.length > 55) {
+    let sliced = words.slice(0, 52).join(" ").replace(/[,;:\-]+$/, "").trim();
+    if (!/[.!?]$/.test(sliced)) sliced += ".";
+    return sliced;
+  }
+  const fillers = [
+    `${brand} ensures verified execution, transparent delivery benchmarks, and structured technical workflows for ${kw}.`,
+    `Organizations achieve reliable discovery, measurable outcomes, and clear semantic alignment across search engines and AI answer platforms.`,
+  ];
+  let idx = 0;
+  while (words.length < 46 && idx < fillers.length) {
+    const extra = fillers[idx++].split(" ").filter(Boolean);
+    words = [...words, ...extra];
+  }
+  if (words.length > 55) {
+    let sliced = words.slice(0, 52).join(" ").replace(/[,;:\-]+$/, "").trim();
+    if (!/[.!?]$/.test(sliced)) sliced += ".";
+    return sliced;
+  }
+  return words.join(" ");
+}
+
+/**
+ * Enforces strictly ONE primary <h1> per page: converts any extra <h1> tags to <h2>
+ * while preserving their attributes and inner HTML.
+ */
+function consolidateSingleH1($, fallbackH1, kw, patchLog) {
+  const h1Els = $("h1");
+  if (h1Els.length === 0) {
+    const targetContainer = $("main").length > 0 ? $("main").first() : $("body");
+    targetContainer.prepend(`\n<h1 class="omnirank-primary-heading" style="margin-bottom: 1rem; font-weight: 800;">${fallbackH1 || kw}</h1>\n`);
+    patchLog.push(`Injected single primary <h1> heading: "${fallbackH1 || kw}"`);
+    return;
+  }
+
+  if (h1Els.length > 1) {
+    const firstText = h1Els.eq(0).text().trim();
+    const secondText = h1Els.eq(1).text().trim();
+    // If hero split one headline across two short adjacent <h1> elements (e.g. "Quantity Take-Off &" + "Radiology Services"), keep them clear and demote secondary H1s to H2
+    h1Els.slice(1).each((_, el) => {
+      const $el = $(el);
+      const attrs = Object.entries(el.attribs || {})
+        .map(([k, v]) => ` ${k}="${String(v).replace(/"/g, "&quot;")}"`)
+        .join("");
+      $el.replaceWith(`<h2${attrs}>${$el.html() || ""}</h2>`);
+    });
+    if (firstText.endsWith("&") && secondText) {
+      h1Els.eq(0).text(`${firstText} ${secondText}`);
+    }
+    patchLog.push(`Consolidated ${h1Els.length} H1 tags into 1 primary <h1> (converted ${h1Els.length - 1} extra H1(s) to <h2>)`);
+  }
+
+  const $firstH1 = $("h1").first();
+  const currentH1Text = $firstH1.text().trim();
+  const h1Lower = currentH1Text.toLowerCase();
+  const kwTokens = kw
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((t) => t.length > 2 && !["and", "for", "the", "with", "best"].includes(t));
+  const matchedTokens = kwTokens.filter((t) => h1Lower.includes(t)).length;
+  const isAlreadyAligned =
+    h1Lower.includes(kw.toLowerCase()) ||
+    (kwTokens.length > 0 && matchedTokens >= Math.ceil(kwTokens.length * 0.5));
+
+  if (!isAlreadyAligned && fallbackH1) {
+    $firstH1.text(fallbackH1);
+    patchLog.push("Optimized primary <h1> with focus keyword");
+  }
+}
+
+/**
+ * Builds consistent visible FAQ question shared between HTML body and FAQPage JSON-LD.
+ */
+function buildFaqQuestion(brand, kw) {
+  return `What does ${brand} provide for ${kw}?`;
+}
+
+/**
+ * Builds the visible 45-55 word AEO Direct Answer Q&A block.
+ */
+function buildDirectAnswerBox(brand, kw, strictSnippet) {
+  const faqQuestion = buildFaqQuestion(brand, kw);
+  return `\n<!-- OmniRank AEO Position 0 Voice & Direct Answer Snippet -->
+<div class="omnirank-direct-answer" style="max-width: 80rem; margin: 20px auto; padding: 0 16px; box-sizing: border-box;">
+  <section style="border: 1px solid rgba(124, 58, 237, 0.25); border-left: 4px solid #7c3aed; background: rgba(124, 58, 237, 0.05); padding: 18px 22px; border-radius: 8px; font-family: system-ui, -apple-system, sans-serif;">
+    <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #7c3aed; letter-spacing: 0.5px; margin-bottom: 6px;">
+      ⚡ Direct Answer: ${faqQuestion}
+    </div>
+    <p style="font-size: 1rem; line-height: 1.6; font-weight: 500; margin: 0;">${strictSnippet}</p>
+  </section>
+</div>\n`;
+}
+
+/**
+ * Ensures Schema.org JSON-LD always contains a WebPage node and an FAQPage node whose Q&A
+ * matches the visible `.omnirank-direct-answer` content verbatim (Google structured data compliance).
+ */
+function syncMatchedSchemaJsonLd(rawSchema, title, description, siteUrl, brand, kw, strictSnippet) {
+  const faqQuestion = buildFaqQuestion(brand, kw);
+  const webPageNode = {
+    "@type": "WebPage",
+    "name": title,
+    "description": description,
+    "url": siteUrl || "https://example.com",
+  };
+  const faqNode = {
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": faqQuestion,
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": strictSnippet,
+        },
+      },
+    ],
+  };
+
+  if (rawSchema && typeof rawSchema === "object" && rawSchema["@type"] === "Organization") {
+    return {
+      "@context": "https://schema.org",
+      "@graph": [
+        { ...rawSchema, "@context": undefined },
+        webPageNode,
+        faqNode,
+      ],
+    };
+  }
+
+  return {
+    "@context": "https://schema.org",
+    "@graph": [webPageNode, faqNode],
+  };
+}
+
+/**
+ * Shared helper that safely applies Title (<= 60 chars), Meta Description (<= 160 chars), Canonical,
+ * Robots, OpenGraph, and matching Schema.org JSON-LD inside <head>.
  */
 function applyHeadSeoTags($, assets, siteUrl, brand, patchLog, keyword = "") {
   if ($("head").length === 0) {
@@ -453,43 +630,41 @@ function applyHeadSeoTags($, assets, siteUrl, brand, patchLog, keyword = "") {
   const $head = $("head");
   const kwLower = (keyword || "").toLowerCase().trim();
   const cleanCandidateTitle = (assets.title || "").replace(/^\s*\|\s*/, "").trim();
-  const fallbackTitle = keyword ? `${keyword} | ${brand}` : `${brand} - Official Platform`;
-  const targetTitle = cleanCandidateTitle.length >= 12 ? cleanCandidateTitle : fallbackTitle;
+  const fallbackTitle = clampMaxChars(keyword ? `${keyword} | ${brand}` : `${brand} - Official Platform`, 60);
+  const targetTitle = clampMaxChars(cleanCandidateTitle.length >= 12 ? cleanCandidateTitle : fallbackTitle, 60);
 
   const existingTitle = $("title").first().text().trim();
   const existingHasKw = kwLower && existingTitle.toLowerCase().includes(kwLower);
   const candidateHasKw = kwLower && targetTitle.toLowerCase().includes(kwLower);
 
   if ($("title").length > 0) {
-    if (existingTitle.length >= 30 && existingTitle.length <= 68 && existingHasKw && !candidateHasKw) {
-      patchLog.push(`Preserved optimal keyword-aligned <title>: "${existingTitle}"`);
+    if (existingTitle.length >= 30 && existingTitle.length <= 60 && existingHasKw && !candidateHasKw) {
+      patchLog.push(`Preserved optimal keyword-aligned <title> (${existingTitle.length} chars)`);
     } else {
       $("title").first().text(targetTitle);
-      patchLog.push(`Updated <title> tag with primary focus keyword`);
+      patchLog.push(`Updated <title> tag (${targetTitle.length} chars, <= 60 limit)`);
     }
   } else {
     $head.prepend(`\n  <title>${targetTitle}</title>`);
-    patchLog.push("Injected optimized <title> tag");
+    patchLog.push(`Injected optimized <title> tag (${targetTitle.length} chars)`);
   }
 
   const finalTitleForOg = $("title").first().text().trim() || targetTitle;
-  let candidateDesc = (assets.metaDescription || "").trim();
-  if (candidateDesc.length > 165) {
-    candidateDesc = candidateDesc.slice(0, 158).replace(/\s+\S*$/, "").trim() + ".";
-  }
+  const rawCandidateDesc = (assets.metaDescription || "").trim();
+  const candidateDesc = rawCandidateDesc ? clampMaxChars(rawCandidateDesc, 160) : "";
   const metaDescSelector = $('meta[name="description"]');
   const existingDesc = (metaDescSelector.attr("content") || "").trim();
 
   if (metaDescSelector.length > 0) {
-    if (existingDesc.length >= 110 && existingDesc.length <= 165 && kwLower && existingDesc.toLowerCase().includes(kwLower)) {
-      patchLog.push(`Preserved optimal keyword-aligned meta description (${existingDesc.length} chars)`);
+    if (existingDesc.length >= 120 && existingDesc.length <= 160 && kwLower && existingDesc.toLowerCase().includes(kwLower)) {
+      patchLog.push(`Preserved optimal meta description (${existingDesc.length} chars)`);
     } else if (candidateDesc) {
       metaDescSelector.attr("content", candidateDesc);
-      patchLog.push("Updated meta description (140-160 chars action CTR)");
+      patchLog.push(`Updated meta description (${candidateDesc.length} chars, <= 160 limit)`);
     }
   } else if (candidateDesc) {
     $head.append(`\n  <meta name="description" content="${candidateDesc.replace(/"/g, "&quot;")}" />`);
-    patchLog.push("Injected high-CTR meta description");
+    patchLog.push(`Injected meta description (${candidateDesc.length} chars)`);
   }
   const finalDescForOg = $('meta[name="description"]').attr("content") || candidateDesc;
 
@@ -523,12 +698,20 @@ function applyHeadSeoTags($, assets, siteUrl, brand, patchLog, keyword = "") {
   setOrAppendMeta("og:description", finalDescForOg);
   patchLog.push("Injected Open Graph social sharing tags");
 
+  const strictSnippet = clampSnippetWords(assets.directAnswerSnippet || "", keyword || brand, brand);
+  const matchedSchema = syncMatchedSchemaJsonLd(
+    assets.schemaJsonLd,
+    finalTitleForOg,
+    finalDescForOg,
+    siteUrl,
+    brand,
+    keyword || brand,
+    strictSnippet
+  );
   $('script[type="application/ld+json"]#omnirank-schema').remove();
-  const schemaStr = assets.schemaJsonLd
-    ? JSON.stringify(assets.schemaJsonLd, null, 2)
-    : "{}";
+  const schemaStr = JSON.stringify(matchedSchema, null, 2);
   $head.append(`\n  <script type="application/ld+json" id="omnirank-schema">\n${schemaStr}\n  </script>\n`);
-  patchLog.push("Injected Schema.org JSON-LD (FAQPage/WebPage structured data)");
+  patchLog.push("Injected Schema.org JSON-LD (WebPage + FAQPage matching visible Q&A)");
 }
 
 /**
@@ -583,22 +766,12 @@ export function patchProjectIndexHtml(sourceHtml, assets = {}, siteUrl = "https:
     patchLog.push(`Injected descriptive alt text on ${patchedImagesCount} images`);
   }
 
-  if ($("h1").length === 0 && $("body").length > 0) {
-    const container = $("main").length > 0 ? $("main").first() : $("body");
-    container.prepend(`\n<h1 class="omnirank-primary-heading">${assets.h1 || kw}</h1>\n`);
-    patchLog.push(`Injected primary <h1> heading`);
-  }
+  consolidateSingleH1($, assets.h1 || kw, kw, patchLog);
 
   if (assets.directAnswerSnippet && $("body").length > 0) {
+    const strictSnippet = clampSnippetWords(assets.directAnswerSnippet, kw, brand);
     $(".omnirank-direct-answer").remove();
-    const directBox = `\n<div class="omnirank-direct-answer" style="max-width: 80rem; margin: 20px auto; padding: 0 16px; box-sizing: border-box;">
-  <section style="border: 1px solid rgba(124, 58, 237, 0.25); border-left: 4px solid #7c3aed; background: rgba(124, 58, 237, 0.05); padding: 18px 22px; border-radius: 8px; font-family: system-ui, -apple-system, sans-serif;">
-    <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #7c3aed; letter-spacing: 0.5px; margin-bottom: 6px;">
-      ⚡ Direct Answer (Optimized for Voice Search &amp; AI Position 0)
-    </div>
-    <p style="font-size: 1rem; line-height: 1.6; font-weight: 500; margin: 0;">${assets.directAnswerSnippet}</p>
-  </section>
-</div>\n`;
+    const directBox = buildDirectAnswerBox(brand, kw, strictSnippet);
     const mainSections = $("main > section");
     if (mainSections.length >= 2) {
       mainSections.first().after(directBox);
@@ -609,7 +782,7 @@ export function patchProjectIndexHtml(sourceHtml, assets = {}, siteUrl = "https:
     } else {
       $("body").prepend(directBox);
     }
-    patchLog.push("Embedded AEO Position-0 Direct Answer box into static HTML body");
+    patchLog.push("Embedded matching 45-55 word Q&A Direct Answer block into static HTML body");
   }
 
   return {
@@ -1068,46 +1241,13 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
     patchLog.push(`Automatically injected descriptive alt text on ${patchedImagesCount} images`);
   }
 
-  // 10. Optimize or Inject Primary <h1> (preserve original brand/agency heading if already keyword-aligned)
-  if ($("h1").length === 0) {
-    const targetContainer = $("main").length > 0 ? $("main").first() : $body;
-    targetContainer.prepend(`\n<h1 class="omnirank-primary-heading" style="margin-bottom: 1rem; font-weight: 800;">${assets.h1 || kw}</h1>\n`);
-    patchLog.push(`Injected primary <h1> heading: "${assets.h1 || kw}"`);
-  } else {
-    const $firstH1 = $("h1").first();
-    const currentH1Text = $firstH1.text().trim();
-    const h1Lower = currentH1Text.toLowerCase();
-    const kwTokens = kw
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, " ")
-      .split(/\s+/)
-      .filter((t) => t.length > 2 && !["and", "for", "the", "with", "best"].includes(t));
-    const matchedTokens = kwTokens.filter((t) => h1Lower.includes(t)).length;
-    const isAlreadyAligned =
-      h1Lower.includes(kw.toLowerCase()) ||
-      (kwTokens.length > 0 && matchedTokens >= Math.ceil(kwTokens.length * 0.5));
+  // 10. Consolidate strictly 1 primary <h1> (demote extra H1 tags to <h2>) & align with keyword
+  consolidateSingleH1($, assets.h1 || kw, kw, patchLog);
 
-    if (!isAlreadyAligned) {
-      $firstH1.text(assets.h1 || `${currentH1Text} - ${kw}`);
-      patchLog.push(`Optimized primary <h1> with focus keyword`);
-    } else {
-      patchLog.push(`Preserved original keyword-aligned <h1>: "${currentH1Text}"`);
-    }
-  }
-
-  // 11. Injects AEO Position 0 Direct Answer Snippet (placed cleanly BELOW the Hero section to preserve above-the-fold layout)
+  // 11. Injects AEO Position 0 Direct Answer Snippet (45-55 words matching visible Q&A & FAQ schema)
+  const strictSnippet = clampSnippetWords(assets.directAnswerSnippet || "", kw, brand);
   $(".omnirank-direct-answer").remove();
-  const directAnswerHtml = `\n<!-- OmniRank AEO Position 0 Voice & Direct Answer Snippet -->
-<div class="omnirank-direct-answer" style="max-width: 80rem; margin: 20px auto; padding: 0 16px; box-sizing: border-box;">
-  <section style="border: 1px solid rgba(124, 58, 237, 0.25); border-left: 4px solid #7c3aed; background: rgba(124, 58, 237, 0.05); padding: 18px 22px; border-radius: 8px; font-family: system-ui, -apple-system, sans-serif;">
-    <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #7c3aed; letter-spacing: 0.5px; margin-bottom: 6px;">
-      ⚡ Direct Answer (Optimized for Voice Search &amp; AI Position 0)
-    </div>
-    <p style="font-size: 1rem; line-height: 1.6; font-weight: 500; margin: 0;">
-      ${assets.directAnswerSnippet || ""}
-    </p>
-  </section>
-</div>\n`;
+  const directAnswerHtml = buildDirectAnswerBox(brand, kw, strictSnippet);
 
   const mainSections = $("main > section");
   if (mainSections.length >= 2) {
@@ -1119,7 +1259,7 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
   } else {
     $body.prepend(directAnswerHtml);
   }
-  patchLog.push("Embedded AEO Position 0 Direct Answer Snippet cleanly below Hero section");
+  patchLog.push("Embedded strict 45-55 word AEO Direct Answer block below Hero section");
 
   const cleanHtml = $.html()
     .replace(/â€“/g, "–")
@@ -1146,44 +1286,41 @@ function generateAlgorithmicFix(auditData, keyword, url, iteration = 1) {
   const domain = (url || "example.com").replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
   const brand = domain.split(".")[0]?.toUpperCase() || "OmniRank";
 
-  const title = iteration === 1
-    ? `${capitalizedKw} | ${brand} Solutions`
-    : `${capitalizedKw} Enterprise Platform | ${brand}`;
+  const title = clampMaxChars(
+    iteration === 1 ? `${capitalizedKw} | ${brand} Solutions` : `${capitalizedKw} Enterprise Platform | ${brand}`,
+    60
+  );
 
-  const metaDescription = iteration === 1
-    ? `Discover top-tier ${kwClean} strategies, expert insights, and proven solutions tailored by ${brand}. Fast, verified, and trusted.`
-    : `Everything you need to know about ${kwClean}. Explore verified benchmarks, step-by-step methodologies, and expert recommendations by ${brand}.`;
+  const metaDescription = clampMaxChars(
+    iteration === 1
+      ? `Discover top-tier ${kwClean} solutions by ${brand}. Verified architecture, measurable delivery, and enterprise support.`
+      : `Explore verified ${kwClean} strategies, structured workflows, and expert engineering solutions delivered by ${brand}.`,
+    160
+  );
 
   const h1 = `${capitalizedKw} | ${brand} Enterprise Solutions`;
   const h2Headings = [
     `What is ${capitalizedKw} and How Does It Work?`,
     `Core Benefits & Key Performance Factors of ${capitalizedKw}`,
-    `Step-by-Step Implementation Framework for 2026`,
+    `Step-by-Step Implementation Framework`,
     `Frequently Asked Questions About ${capitalizedKw}`,
   ];
 
-  const directAnswerSnippet = `${brand} provides industry-leading solutions for ${kwClean} by combining verified data standards, streamlined architecture, and automated intelligence. Users achieve higher discovery, seamless execution, and measurable outcomes across global search environments.`;
+  const directAnswerSnippet = clampSnippetWords(
+    `${brand} delivers verified ${kwClean} solutions combining structured architectures, deterministic workflows, and measurable execution benchmarks so organizations accelerate operational efficiency and discoverability across modern search engines.`,
+    kwClean,
+    brand
+  );
 
-  const schemaJsonLd = {
-    "@context": "https://schema.org",
-    "@type": "WebPage",
-    "name": title,
-    "description": metaDescription,
-    "url": url || "https://example.com",
-    "mainEntity": {
-      "@type": "FAQPage",
-      "mainEntity": [
-        {
-          "@type": "Question",
-          "name": `What is ${capitalizedKw}?`,
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": directAnswerSnippet,
-          },
-        },
-      ],
-    },
-  };
+  const schemaJsonLd = syncMatchedSchemaJsonLd(
+    null,
+    title,
+    metaDescription,
+    url || "https://example.com",
+    brand,
+    kwClean,
+    directAnswerSnippet
+  );
 
   const keyParagraphsRewrite = [
     {
@@ -1407,6 +1544,39 @@ export async function runAutonomousAgentLoop(auditData, keyword = "", url = "", 
       break;
     }
   }
+
+  let hostnameBrand = "OmniRank";
+  try {
+    hostnameBrand = new URL(targetUrl.startsWith("http") ? targetUrl : `https://${targetUrl}`).hostname
+      .replace(/^www\./, "")
+      .split(".")[0];
+  } catch {
+    // ignore invalid URL
+  }
+  const normalizedTitle = clampMaxChars(currentAssets.title || fallbackSeed.title, 60);
+  const normalizedMeta = clampMaxChars(currentAssets.metaDescription || fallbackSeed.metaDescription, 160);
+  const normalizedBrand = hostnameBrand.toUpperCase();
+  const normalizedSnippet = clampSnippetWords(
+    currentAssets.directAnswerSnippet || fallbackSeed.directAnswerSnippet,
+    targetKw,
+    normalizedBrand
+  );
+  currentAssets = {
+    ...currentAssets,
+    title: normalizedTitle,
+    metaDescription: normalizedMeta,
+    h1: clampMaxChars(currentAssets.h1 || fallbackSeed.h1 || targetKw, 70),
+    directAnswerSnippet: normalizedSnippet,
+    schemaJsonLd: syncMatchedSchemaJsonLd(
+      currentAssets.schemaJsonLd,
+      normalizedTitle,
+      normalizedMeta,
+      targetUrl,
+      normalizedBrand,
+      targetKw,
+      normalizedSnippet
+    ),
+  };
 
   const readyToPasteHtml = buildReadyToPasteHtml(currentAssets, targetUrl);
   const patched = patchFullHtmlWithOptimizedAssets(targetRawHtml, currentAssets, targetUrl, targetKw);

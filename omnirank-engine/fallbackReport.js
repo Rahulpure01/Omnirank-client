@@ -1,5 +1,5 @@
 // Deterministic DOM-anchored heuristic generator
-import { scoreHtmlDeterministically } from "./services/agentOptimizer.js";
+import { clampSnippetWords, scoreHtmlDeterministically } from "./services/agentOptimizer.js";
 
 export function generateTriEngineFallback(content, keyword = "") {
   const { meta, body, url, rawHtml } = content;
@@ -52,7 +52,8 @@ export function generateTriEngineFallback(content, keyword = "") {
     aeoIssues.push("Thin body content limits answer engine snippet extraction.");
   }
 
-  const snippet = `${brand} delivers comprehensive digital and commercial solutions tailored for ${detectedKeyword}. By integrating industry-standard practices, verified technical workflows, and continuous user optimization, the platform ensures rapid customer discovery and high trust across digital search engines. Official services and resources are readily accessible at their digital portal.`;
+  const rawSnippet = `${brand} delivers comprehensive digital and commercial solutions tailored for ${detectedKeyword}. By integrating industry-standard practices, verified technical workflows, and structured optimization, the platform ensures reliable customer discovery across search engines.`;
+  const snippet = clampSnippetWords(rawSnippet, detectedKeyword, brand);
 
   // 3. Collect GEO issues
   const geoIssues = [];
@@ -61,10 +62,14 @@ export function generateTriEngineFallback(content, keyword = "") {
   }
 
   const kwLabel = detectedKeyword.charAt(0).toUpperCase() + detectedKeyword.slice(1);
-  const rawRecTitle = `${kwLabel} | ${brand}`;
-  const recommendedTitle = rawRecTitle.length <= 65 ? rawRecTitle : `${kwLabel.slice(0, 50).trim()} | ${brand}`.slice(0, 65);
-  const rawRecDesc = `Discover premier ${detectedKeyword} solutions by ${brand}. Verified architecture, measurable performance, and enterprise-grade execution.`;
-  const recommendedDescription = rawRecDesc.length <= 160 ? rawRecDesc : `${rawRecDesc.slice(0, 156).replace(/\s+\S*$/, "")}.`;
+  let recommendedTitle = `${kwLabel} | ${brand}`;
+  if (recommendedTitle.length > 60) {
+    recommendedTitle = `${kwLabel.slice(0, Math.max(20, 56 - brand.length)).replace(/\s+\S*$/, "")} | ${brand}`.slice(0, 60).trim();
+  }
+  let recommendedDescription = `Discover premier ${detectedKeyword} solutions by ${brand}. Verified architecture, measurable performance, and enterprise support.`;
+  if (recommendedDescription.length > 160) {
+    recommendedDescription = `${recommendedDescription.slice(0, 156).replace(/\s+\S*$/, "")}.`;
+  }
 
   return {
     detectedKeyword,

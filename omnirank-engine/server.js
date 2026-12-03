@@ -359,19 +359,43 @@ app.post("/api/agent/auto-fix", async (req, res) => {
   }
 });
 
-// 3.6 Verify Fix Endpoint: Deterministic side-by-side re-audit of Original HTML vs Patched HTML (ZERO hardcoded scores)
+// 3.6 Live URL Verify Endpoint: Re-scrapes the REAL live URL (not simulated local draft) and compares against baseline
 app.post("/api/audit/verify-fix", async (req, res) => {
   try {
-    const { html, originalHtml, auditId, url = "https://example.com", keyword = "website solutions" } = req.body;
-    if (!html || typeof html !== "string" || html.trim().length < 20) {
-      return res.status(400).json({ error: "Patched HTML code zaroori hai verification ke liye." });
+    const { originalHtml, auditId, url, keyword } = req.body || {};
+    const cachedAudit = auditId ? auditMemoryCache.get(String(auditId)) : null;
+    const targetUrl = String(url || cachedAudit?.url || "").trim();
+    const targetKw = String(
+      keyword || cachedAudit?.targetKeyword || cachedAudit?.report?.detectedKeyword || "website solutions"
+    ).trim();
+
+    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+      return res.status(400).json({ error: "Live HTTP/HTTPS URL zaroori hai live verification ke liye." });
     }
 
-    const cachedAudit = auditId ? auditMemoryCache.get(String(auditId)) : null;
+    const liveScraped = await scrapeUrl(targetUrl);
     const baselineHtml = originalHtml || cachedAudit?.rawHtml || "";
+    const verification = compareBeforeAfterHtml(
+      baselineHtml || liveScraped.rawHtml,
+      liveScraped.rawHtml,
+      liveScraped.url || targetUrl,
+      targetKw
+    );
 
-    const verification = compareBeforeAfterHtml(baselineHtml, html, url, keyword);
-    res.json(verification);
+    const isLiveChanged = Boolean(baselineHtml) && liveScraped.rawHtml !== baselineHtml;
+    res.json({
+      ...verification,
+      verified: true,
+      verificationType: "live-url-scrape",
+      liveUrl: liveScraped.url || targetUrl,
+      renderMethod: liveScraped.renderMethod,
+      bodyLength: (liveScraped.body || "").length,
+      isLiveChanged,
+      verdict:
+        Boolean(baselineHtml) && !isLiveChanged
+          ? `Live URL (${liveScraped.url || targetUrl}) abhi bhi purane HTML par hai — patch live site par deploy nahi hua (Live Score: ${verification.after.overall}/100).`
+          : `Live URL (${liveScraped.url || targetUrl}) re-scrape verified: ${verification.before.overall} -> ${verification.after.overall}/100 (${verification.scoreDelta}).`,
+    });
   } catch (err) {
     console.error("Verify Fix Error:", err.message);
     res.status(500).json({ error: err.message });

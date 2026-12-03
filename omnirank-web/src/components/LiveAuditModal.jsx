@@ -24,6 +24,9 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
   const [fixError, setFixError] = useState(null);
   const [fixSubTab, setFixSubTab] = useState('fullpage'); // 'fullpage', 'diff', 'code', 'content', 'loop', 'deploy'
   const [downloadedHtml, setDownloadedHtml] = useState(false);
+  const [liveVerifyLoading, setLiveVerifyLoading] = useState(false);
+  const [liveVerifyResult, setLiveVerifyResult] = useState(null);
+  const [liveVerifyError, setLiveVerifyError] = useState(null);
 
   // Auto-Deploy State (Local Project Folder & GitHub Auto-PR/Commit)
   const localFileInputRef = useRef(null);
@@ -77,6 +80,8 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
     setAuditData(null);
     setFixResult(null);
     setFixError(null);
+    setLiveVerifyResult(null);
+    setLiveVerifyError(null);
     setLocalApplyResult(null);
     setLocalApplyError(null);
     setGhDeployResult(null);
@@ -121,6 +126,8 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
     if (!auditData) return;
     setIsFixing(true);
     setFixError(null);
+    setLiveVerifyResult(null);
+    setLiveVerifyError(null);
     setActiveTab('autofix');
 
     try {
@@ -157,6 +164,39 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
     }
   };
 
+  // Re-scrape live website via /api/audit/verify-fix to verify real deployed changes
+  const handleVerifyLiveUrl = async () => {
+    const targetLiveUrl = (url || auditData?.url || '').trim();
+    if (!targetLiveUrl || !/^https?:\/\//i.test(targetLiveUrl)) {
+      setLiveVerifyError('Live HTTP/HTTPS URL zaroori hai (e.g. https://univabs.com/) live verification ke liye.');
+      return;
+    }
+
+    setLiveVerifyLoading(true);
+    setLiveVerifyError(null);
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/audit/verify-fix`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          auditId: auditData?.id,
+          url: targetLiveUrl,
+          keyword: auditData?.report?.detectedKeyword || auditData?.targetKeyword,
+        }),
+      });
+      const data = await parseJsonSafe(res, 'Live verification returned unexpected response');
+      if (!res.ok) {
+        throw new Error(data.error || 'Live URL verification failed.');
+      }
+      setLiveVerifyResult(data);
+    } catch (err) {
+      setLiveVerifyError(err.message || 'Live URL re-scrape verification failed.');
+    } finally {
+      setLiveVerifyLoading(false);
+    }
+  };
+
   // Audit an uploaded local .html file directly (verify downloaded/edited HTML before deploying live)
   const handleUploadLocalHtmlAudit = async (e) => {
     const file = e.target.files?.[0];
@@ -168,6 +208,8 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
     setAuditData(null);
     setFixResult(null);
     setFixError(null);
+    setLiveVerifyResult(null);
+    setLiveVerifyError(null);
     setLocalApplyResult(null);
     setLocalApplyError(null);
     setGhDeployResult(null);
@@ -1488,14 +1530,85 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                         const checksList = activeVerify.checks || [];
                         const passedCount = checksList.filter((c) => c.passed).length;
                         const tagDiff = activeVerify.tagDiff || [];
+                        const liveChecks = liveVerifyResult?.checks || [];
+                        const livePassedCount = liveChecks.filter((c) => c.passed).length;
 
                         return (
                           <div className="space-y-4 text-xs">
+                            {/* Honest Simulation vs Live Verification Banner + WordPress/Rank Math & FAQ Note */}
+                            <div className="p-3.5 rounded-xl bg-amber-50/90 border border-amber-200 text-amber-950 space-y-2">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 font-bold">
+                                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                                  <span>Simulated Draft Check (Local Patched HTML — Not Deployed Live Yet)</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={handleVerifyLiveUrl}
+                                  disabled={liveVerifyLoading}
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs shrink-0"
+                                >
+                                  {liveVerifyLoading ? (
+                                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Globe className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>{liveVerifyLoading ? 'Re-Scraping Live URL...' : 'Verify Live URL Now (Re-Scrape)'}</span>
+                                </button>
+                              </div>
+                              <p className="text-[11px] text-amber-900 leading-relaxed">
+                                Neeche wali table tool ke generated draft HTML ka strict check hai (asli live website tab tak nahi badlegi jab tak aap deploy na karein). WordPress + Rank Math sites par seedha HTML overwrite karne se Rank Math dubara likh sakta hai — Title/Meta/Schema Rank Math settings me update karein, aur dhyan rakhein ki FAQPage JSON-LD ke Q&amp;A page ke visible content se match hon (Google FAQ rich results ab mostly high-authority sites ko dikhata hai).
+                              </p>
+                            </div>
+
+                            {liveVerifyError && (
+                              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] flex items-center gap-2">
+                                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                                <span>{liveVerifyError}</span>
+                              </div>
+                            )}
+
+                            {liveVerifyResult && (
+                              <div className={`p-3.5 rounded-xl border space-y-2.5 ${liveVerifyResult.isLiveChanged ? 'bg-emerald-50/80 border-emerald-300' : 'bg-blue-50/80 border-blue-200'}`}>
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 font-bold text-neutral-900">
+                                    <ShieldCheck className={`w-4 h-4 shrink-0 ${liveVerifyResult.isLiveChanged ? 'text-emerald-600' : 'text-blue-600'}`} />
+                                    <span>
+                                      Live URL Re-Scrape Result ({liveVerifyResult.liveUrl})
+                                    </span>
+                                  </div>
+                                  <span className="px-2 py-0.5 rounded-full bg-white border border-neutral-200 text-[10px] font-black text-neutral-800">
+                                    Live Score: {liveVerifyResult.before?.overall ?? 0} ➡️ {liveVerifyResult.after?.overall ?? 0}/100 ({liveVerifyResult.scoreDelta})
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-neutral-800 font-medium">
+                                  {liveVerifyResult.verdict}
+                                </div>
+                                <div className="flex flex-wrap gap-2 text-[10px] font-bold text-neutral-700">
+                                  <span className="px-2 py-0.5 rounded bg-white border border-neutral-200">
+                                    SEO: {liveVerifyResult.after?.seo ?? 0}/100
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded bg-white border border-neutral-200">
+                                    AEO: {liveVerifyResult.after?.aeo ?? 0}/100
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded bg-white border border-neutral-200">
+                                    GEO: {liveVerifyResult.after?.geo ?? 0}/100
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded bg-white border border-neutral-200">
+                                    Live Checks: {livePassedCount}/{liveChecks.length} Passed
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded bg-white border border-neutral-200">
+                                    Method: {liveVerifyResult.renderMethod} ({liveVerifyResult.bodyLength} chars)
+                                  </span>
+                                </div>
+                              </div>
+                            )}
+
                             {/* Exact Side-by-Side Before vs After Tag Diff */}
                             {tagDiff.length > 0 && (
                               <div className="space-y-2">
                                 <div className="text-xs font-bold text-neutral-900 flex items-center justify-between">
-                                  <span>Exact HTML Before vs After Proof (Original vs Fixed Code):</span>
+                                  <span>Simulated Draft Proof (Original Live vs Patched Draft HTML):</span>
                                   {activeVerify.scoreDelta && (
                                     <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">
                                       {activeVerify.before?.overall ?? 0} ➡️ {activeVerify.after?.overall ?? 0}/100 ({activeVerify.scoreDelta})
