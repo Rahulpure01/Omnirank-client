@@ -22,11 +22,43 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
   const [isFixing, setIsFixing] = useState(false);
   const [fixResult, setFixResult] = useState(null);
   const [fixError, setFixError] = useState(null);
-  const [fixSubTab, setFixSubTab] = useState('fullpage'); // 'fullpage', 'diff', 'code', 'content', 'loop', 'deploy'
+  const [fixSubTab, setFixSubTab] = useState('review'); // 'review', 'fullpage', 'diff', 'code', 'content', 'loop', 'deploy'
   const [downloadedHtml, setDownloadedHtml] = useState(false);
+  const [humanApproved, setHumanApproved] = useState(false);
+  const [approvingChanges, setApprovingChanges] = useState(false);
+  const [approveError, setApproveError] = useState(null);
+  const [draftAssets, setDraftAssets] = useState({
+    title: '',
+    metaDescription: '',
+    h1: '',
+    h2Text: '',
+    faqQuestion: '',
+    directAnswerSnippet: '',
+  });
   const [liveVerifyLoading, setLiveVerifyLoading] = useState(false);
   const [liveVerifyResult, setLiveVerifyResult] = useState(null);
   const [liveVerifyError, setLiveVerifyError] = useState(null);
+  const [visualDiffLoading, setVisualDiffLoading] = useState(false);
+  const [visualDiffResult, setVisualDiffResult] = useState(null);
+  const [visualDiffError, setVisualDiffError] = useState(null);
+
+  const syncDraftAssetsFromFix = (fixObj) => {
+    const a = fixObj?.optimizedAssets || {};
+    setDraftAssets({
+      title: a.title || '',
+      metaDescription: a.metaDescription || '',
+      h1: a.h1 || '',
+      h2Text: Array.isArray(a.h2Headings) ? a.h2Headings.join('\n') : '',
+      faqQuestion: a.faqQuestion || '',
+      directAnswerSnippet: a.directAnswerSnippet || '',
+    });
+    setHumanApproved(Boolean(fixObj?.humanApproved));
+    setApproveError(null);
+    setLiveVerifyResult(null);
+    setLiveVerifyError(null);
+    setVisualDiffResult(null);
+    setVisualDiffError(null);
+  };
 
   // Auto-Deploy State (Local Project Folder & GitHub Auto-PR/Commit)
   const localFileInputRef = useRef(null);
@@ -103,9 +135,11 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
 
       setAuditData(data);
 
-      // Automatically activate AI Auto-Code & 85+ Patched Page
+      // Populate draft proposal for human review (auto-apply stays disabled until approved)
       if (data.autoFix) {
         setFixResult(data.autoFix);
+        syncDraftAssetsFromFix(data.autoFix);
+        setFixSubTab('review');
         setActiveTab('autofix');
       }
 
@@ -157,10 +191,101 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
       }
 
       setFixResult(data);
+      syncDraftAssetsFromFix(data);
+      setFixSubTab('review');
     } catch (err) {
       setFixError(err.message || 'Auto-fix agent encountered an issue. Please try again.');
     } finally {
       setIsFixing(false);
+    }
+  };
+
+  // Handle human edits in Review & Approve tab (resets approval until user explicitly clicks Approve)
+  const handleDraftFieldChange = (field, value) => {
+    setDraftAssets((prev) => ({ ...prev, [field]: value }));
+    setHumanApproved(false);
+    setApproveError(null);
+  };
+
+  // Explicit Review & Approve step: rebuilds HTML & JSON-LD from human-edited fields
+  const handleApproveChanges = async () => {
+    if (!fixResult) return;
+    setApprovingChanges(true);
+    setApproveError(null);
+
+    try {
+      const h2List = draftAssets.h2Text
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const mergedAssets = {
+        ...(fixResult.optimizedAssets || {}),
+        title: draftAssets.title.trim(),
+        metaDescription: draftAssets.metaDescription.trim(),
+        h1: draftAssets.h1.trim(),
+        h2Headings: h2List,
+        faqQuestion: draftAssets.faqQuestion.trim(),
+        directAnswerSnippet: draftAssets.directAnswerSnippet.trim(),
+      };
+
+      const res = await fetch(`${API_BASE_URL}/api/agent/rebuild-patch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          auditId: auditData?.id,
+          url: url.trim() || auditData?.url || 'https://example.com',
+          keyword: auditData?.report?.detectedKeyword || auditData?.targetKeyword || '',
+          approvedAssets: mergedAssets,
+          humanApproved: true,
+        }),
+      });
+      const data = await parseJsonSafe(res, 'Could not rebuild approved changes');
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to approve & rebuild HTML.');
+      }
+
+      setFixResult((prev) => ({
+        ...(prev || {}),
+        ...data,
+        humanApproved: true,
+      }));
+      setHumanApproved(true);
+      setVisualDiffResult(null);
+    } catch (err) {
+      setApproveError(err.message || 'Approval rebuild failed.');
+    } finally {
+      setApprovingChanges(false);
+    }
+  };
+
+  // Capture real Playwright Before vs After PNG screenshots & heading font-size diff
+  const handleCaptureVisualDiff = async () => {
+    if (!fixResult?.fullPageHtml) return;
+    setVisualDiffLoading(true);
+    setVisualDiffError(null);
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/agent/visual-diff`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          auditId: auditData?.id,
+          url: url.trim() || auditData?.url || 'https://example.com',
+          afterHtml: fixResult.fullPageHtml,
+        }),
+      });
+      const data = await parseJsonSafe(res, 'Playwright visual diff returned unexpected response');
+      if (!res.ok) {
+        throw new Error(data.error || 'Playwright visual diff failed.');
+      }
+      if (!data.available) {
+        throw new Error(data.reason || 'Playwright browser unavailable in current environment.');
+      }
+      setVisualDiffResult(data);
+    } catch (err) {
+      setVisualDiffError(err.message || 'Could not capture Playwright visual diff.');
+    } finally {
+      setVisualDiffLoading(false);
     }
   };
 
@@ -235,6 +360,8 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
       setAuditData(data);
       if (data.autoFix) {
         setFixResult(data.autoFix);
+        syncDraftAssetsFromFix(data.autoFix);
+        setFixSubTab('review');
         setActiveTab('autofix');
       }
     } catch (err) {
@@ -663,7 +790,11 @@ ${(multi.weakestPages || []).map((p, idx) => `${idx + 1}. \`${p.path || p.url}\`
 
   const handleDownloadFixedHtml = (e) => {
     if (e) e.preventDefault();
-    if (!fixResult) return;
+    if (!fixResult || !humanApproved) {
+      setApproveError('Download disabled: Pehle Review & Approve tab me changes verify karke Approve karein.');
+      setFixSubTab('review');
+      return;
+    }
 
     const htmlContent = fixResult.fullPageHtml || fixResult.readyToPasteHtml || `<!-- OmniRank AI - Autonomous Production Assets -->
 <!DOCTYPE html>
@@ -722,6 +853,11 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
   };
 
   const handleCopyAllCode = (codeText) => {
+    if (!humanApproved) {
+      setApproveError('Copy disabled: Pehle Review & Approve tab me changes approve karein.');
+      setFixSubTab('review');
+      return;
+    }
     navigator.clipboard.writeText(codeText);
     setCopiedCode(true);
     setTimeout(() => setCopiedCode(false), 2000);
@@ -730,6 +866,11 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
   const handlePreviewFixedHtml = (e) => {
     if (e) e.preventDefault();
     if (!fixResult) return;
+    if (!humanApproved) {
+      setApproveError('Preview disabled: Pehle Review & Approve tab me changes approve karein.');
+      setFixSubTab('review');
+      return;
+    }
     const htmlContent = fixResult.fullPageHtml || fixResult.readyToPasteHtml || '';
     const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8;' });
     const blobUrl = URL.createObjectURL(blob);
@@ -737,6 +878,9 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
   };
 
   const patchSourceCodeViaApi = async (sourceHtml, fileName) => {
+    if (!humanApproved) {
+      throw new Error('Auto-apply disabled: Pehle Review & Approve tab me changes approve karein.');
+    }
     const res = await fetch(`${API_BASE_URL}/api/agent/patch-source`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -746,6 +890,7 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
         assets: fixResult.optimizedAssets || {},
         url: url.trim() || auditData?.url || 'https://example.com',
         keyword: auditData?.report?.detectedKeyword || auditData?.targetKeyword || '',
+        humanApproved: true,
       }),
     });
 
@@ -942,9 +1087,13 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
     }
   };
 
-  // Option B: Owner-Authorized 1-Click GitHub Auto-PR or Direct Commit
+  // Option B: Owner-Authorized 1-Click GitHub Auto-PR or Direct Commit (Locked until Human Approved)
   const handleGithubDeploy = async (e) => {
     e.preventDefault();
+    if (!humanApproved) {
+      setGhDeployError('Auto-PR locked: Pehle Review & Approve tab me edits review karke Approve karein.');
+      return;
+    }
     if (!fixResult || !ghRepo.trim() || !ghToken.trim()) return;
 
     setGhDeploying(true);
@@ -964,6 +1113,7 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
           assets: fixResult.optimizedAssets || {},
           url: url.trim() || auditData?.url || 'https://example.com',
           keyword: auditData?.report?.detectedKeyword || auditData?.targetKeyword || '',
+          humanApproved: true,
         }),
       });
 
@@ -1344,15 +1494,15 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                       <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-emerald-950 via-neutral-900 to-purple-950 text-white border border-emerald-500/30 shadow-md">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                           <div>
-                            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold uppercase tracking-wider mb-1">
-                              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                              Target Score Reached ({fixResult.totalLoops} Iterations)
+                            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-bold uppercase tracking-wider mb-1">
+                              <CheckCircle2 className="w-3 h-3 text-amber-400" />
+                              Heuristic Draft Score • Self-Check ({fixResult.totalLoops} Loops)
                             </div>
                             <h4 className="text-base sm:text-lg font-black tracking-tight text-white">
-                              Autonomous Score Elevation: {fixResult.initialScores?.overall ?? 48} ➡️ <span className="text-emerald-400">{fixResult.finalScores?.overall ?? 89}/100</span>
+                              Draft Rule Score: {fixResult.initialScores?.overall ?? 48} ➡️ <span className="text-emerald-400">{fixResult.finalScores?.overall ?? 89}/100</span>
                             </h4>
                             <p className="text-xs text-neutral-300 mt-0.5">
-                              Agent evaluated and refined the assets through {fixResult.totalLoops} loops until passing the &gt;= 85 benchmark.
+                              Tool-internal rule check (not Google proof). Review AI text, test on staging, and verify live URL in Google Rich Results Test.
                             </p>
                           </div>
 
@@ -1378,6 +1528,29 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                       <div className="flex items-center justify-between gap-2 border-b border-neutral-200 pb-2 flex-wrap">
                         <div className="flex gap-1.5 sm:gap-2 flex-wrap">
                           <button
+                            onClick={() => setFixSubTab('review')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                              fixSubTab === 'review'
+                                ? 'bg-amber-600 text-white shadow-2xs'
+                                : humanApproved
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                                : 'bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100'
+                            }`}
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>✍️ Review &amp; Approve</span>
+                            <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-black ${
+                              fixSubTab === 'review'
+                                ? 'bg-white/20 text-white'
+                                : humanApproved
+                                ? 'bg-emerald-200 text-emerald-900'
+                                : 'bg-amber-200 text-amber-900'
+                            }`}>
+                              {humanApproved ? 'Approved' : 'Required'}
+                            </span>
+                          </button>
+
+                          <button
                             onClick={() => setFixSubTab('fullpage')}
                             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                               fixSubTab === 'fullpage'
@@ -1398,7 +1571,7 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                             }`}
                           >
                             <ShieldCheck className="w-3.5 h-3.5" />
-                            <span>✅ Before vs After Proof</span>
+                            <span>📋 Draft Check &amp; Live Verify</span>
                             {(fixResult.patchSummary || []).length > 0 && (
                               <span className={`px-1.5 py-0.2 rounded-full text-[9px] ${fixSubTab === 'diff' ? 'bg-white/20 text-white' : 'bg-emerald-200 text-emerald-900'}`}>
                                 {fixResult.patchSummary.length}
@@ -1459,15 +1632,19 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                           <button
                             type="button"
                             onClick={handlePreviewFixedHtml}
-                            title="Preview fixed HTML page directly in your browser"
-                            className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs active:scale-95"
+                            disabled={!humanApproved}
+                            title={humanApproved ? 'Preview approved HTML in browser' : 'Pehle Review & Approve karein'}
+                            className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs active:scale-95"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
                             <span>Preview HTML</span>
                           </button>
                           <button
+                            type="button"
+                            disabled={!humanApproved}
                             onClick={() => handleCopyAllCode(fixSubTab === 'code' ? fixResult.readyToPasteHtml : (fixResult.fullPageHtml || fixResult.readyToPasteHtml))}
-                            className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs active:scale-95"
+                            title={humanApproved ? 'Copy approved HTML' : 'Pehle Review & Approve karein'}
+                            className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs active:scale-95"
                           >
                             {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                             <span>{copiedCode ? 'Copied HTML!' : (fixSubTab === 'code' ? 'Copy Snippet' : 'Copy Full HTML')}</span>
@@ -1475,8 +1652,9 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                           <button
                             type="button"
                             onClick={handleDownloadFixedHtml}
-                            title="Download complete 100% coded .html file"
-                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer active:scale-95 flex items-center gap-1.5 shadow-2xs"
+                            disabled={!humanApproved}
+                            title={humanApproved ? 'Download approved .html file' : 'Pehle Review & Approve karein'}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer active:scale-95 flex items-center gap-1.5 shadow-2xs"
                           >
                             {downloadedHtml ? (
                               <>
@@ -1485,13 +1663,132 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                               </>
                             ) : (
                               <>
+                                {!humanApproved && <Lock className="w-3 h-3 text-white" />}
                                 <Download className="w-3.5 h-3.5 text-white" />
-                                <span>Download .HTML</span>
+                                <span>{humanApproved ? 'Download .HTML' : 'Download Locked'}</span>
                               </>
                             )}
                           </button>
                         </div>
                       </div>
+
+                      {/* SUB-TAB 0: EDITABLE REVIEW & APPROVE GATE */}
+                      {fixSubTab === 'review' && (() => {
+                        const titleLen = (draftAssets.title || '').trim().length;
+                        const metaLen = (draftAssets.metaDescription || '').trim().length;
+                        const snippetWords = (draftAssets.directAnswerSnippet || '').trim().split(/\s+/).filter(Boolean).length;
+                        return (
+                          <div className="space-y-3 text-xs">
+                            <div className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${humanApproved ? 'bg-emerald-50 border-emerald-200 text-emerald-950' : 'bg-amber-50 border-amber-200 text-amber-950'}`}>
+                              <div className="space-y-0.5">
+                                <div className="font-bold flex items-center gap-2">
+                                  {humanApproved ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <Lock className="w-4 h-4 text-amber-600" />}
+                                  <span>
+                                    {humanApproved
+                                      ? 'Changes Approved — Export, Download & GitHub PR Unlocked'
+                                      : 'Human Review Required — Auto-Apply, Export & PR Are Locked'}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] opacity-90">
+                                  Niche har field edit karke verify karein ki koi galat service ya AI claim na ho. Sirf <strong>Approve Changes</strong> dabane par HTML/JSON-LD rebuild hoga aur Download/PR unlock honge.
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={handleApproveChanges}
+                                disabled={approvingChanges}
+                                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs shrink-0 cursor-pointer"
+                              >
+                                {approvingChanges ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                                <span>{approvingChanges ? 'Rebuilding...' : (humanApproved ? 'Re-Approve Edited Draft' : 'Approve Changes')}</span>
+                              </button>
+                            </div>
+
+                            {approveError && (
+                              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
+                                {approveError}
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-1 gap-3 p-3.5 rounded-2xl bg-neutral-50 border border-neutral-200">
+                              <div>
+                                <div className="flex items-center justify-between mb-1">
+                                  <label className="font-bold text-neutral-800">1. SEO Title Tag (45–60 chars optimal)</label>
+                                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${titleLen >= 45 && titleLen <= 60 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                                    {titleLen}/60 chars
+                                  </span>
+                                </div>
+                                <input
+                                  type="text"
+                                  value={draftAssets.title}
+                                  onChange={(e) => handleDraftFieldChange('title', e.target.value)}
+                                  className="w-full px-3 py-2 rounded-lg bg-white border border-neutral-300 text-xs text-neutral-900 font-medium focus:outline-none focus:border-purple-600"
+                                />
+                              </div>
+
+                              <div>
+                                <div className="flex items-center justify-between mb-1">
+                                  <label className="font-bold text-neutral-800">2. Meta Description (120–160 chars)</label>
+                                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${metaLen >= 120 && metaLen <= 160 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                                    {metaLen}/160 chars
+                                  </span>
+                                </div>
+                                <textarea
+                                  rows={2}
+                                  value={draftAssets.metaDescription}
+                                  onChange={(e) => handleDraftFieldChange('metaDescription', e.target.value)}
+                                  className="w-full px-3 py-2 rounded-lg bg-white border border-neutral-300 text-xs text-neutral-900 focus:outline-none focus:border-purple-600"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="font-bold text-neutral-800 block mb-1">3. Single Primary H1 Heading</label>
+                                <input
+                                  type="text"
+                                  value={draftAssets.h1}
+                                  onChange={(e) => handleDraftFieldChange('h1', e.target.value)}
+                                  className="w-full px-3 py-2 rounded-lg bg-white border border-neutral-300 text-xs text-neutral-900 font-semibold focus:outline-none focus:border-purple-600"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="font-bold text-neutral-800 block mb-1">4. FAQ Question (Visible Box + FAQPage JSON-LD)</label>
+                                <input
+                                  type="text"
+                                  value={draftAssets.faqQuestion}
+                                  onChange={(e) => handleDraftFieldChange('faqQuestion', e.target.value)}
+                                  className="w-full px-3 py-2 rounded-lg bg-white border border-neutral-300 text-xs text-neutral-900 focus:outline-none focus:border-purple-600"
+                                />
+                              </div>
+
+                              <div>
+                                <div className="flex items-center justify-between mb-1">
+                                  <label className="font-bold text-neutral-800">5. Direct Answer &amp; FAQ Answer Text (45–55 words; AI text fact-check karein)</label>
+                                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${snippetWords >= 45 && snippetWords <= 55 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                                    {snippetWords} words
+                                  </span>
+                                </div>
+                                <textarea
+                                  rows={3}
+                                  value={draftAssets.directAnswerSnippet}
+                                  onChange={(e) => handleDraftFieldChange('directAnswerSnippet', e.target.value)}
+                                  className="w-full px-3 py-2 rounded-lg bg-white border border-neutral-300 text-xs text-neutral-900 focus:outline-none focus:border-purple-600"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="font-bold text-neutral-800 block mb-1">6. H2 Headings (One per line)</label>
+                                <textarea
+                                  rows={3}
+                                  value={draftAssets.h2Text}
+                                  onChange={(e) => handleDraftFieldChange('h2Text', e.target.value)}
+                                  className="w-full px-3 py-2 rounded-lg bg-white border border-neutral-300 text-xs text-neutral-900 font-mono focus:outline-none focus:border-purple-600"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {/* SUB-TAB: FULLY-CODED FULL PAGE HTML */}
                       {fixSubTab === 'fullpage' && (
@@ -1535,30 +1832,51 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
 
                         return (
                           <div className="space-y-4 text-xs">
-                            {/* Honest Simulation vs Live Verification Banner + WordPress/Rank Math & FAQ Note */}
-                            <div className="p-3.5 rounded-xl bg-amber-50/90 border border-amber-200 text-amber-950 space-y-2">
+                            {/* Honest Circular-Check Notice + Staging/Builder Warning + Human Review Warning + External Google Test */}
+                            <div className="p-3.5 rounded-xl bg-amber-50/90 border border-amber-200 text-amber-950 space-y-2.5">
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                                 <div className="flex items-center gap-2 font-bold">
                                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                                  <span>Simulated Draft Check (Local Patched HTML — Not Deployed Live Yet)</span>
+                                  <span>Tool Self-Check (Circular Draft) — Staging &amp; Google Proof Required</span>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={handleVerifyLiveUrl}
-                                  disabled={liveVerifyLoading}
-                                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs shrink-0"
-                                >
-                                  {liveVerifyLoading ? (
-                                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                  ) : (
-                                    <Globe className="w-3.5 h-3.5" />
+                                <div className="flex items-center gap-2 flex-wrap shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={handleVerifyLiveUrl}
+                                    disabled={liveVerifyLoading}
+                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs"
+                                  >
+                                    {liveVerifyLoading ? (
+                                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Globe className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{liveVerifyLoading ? 'Re-Scraping Live URL...' : 'Re-Scrape Live URL'}</span>
+                                  </button>
+                                  {(url || auditData?.url) && (
+                                    <a
+                                      href={`https://search.google.com/test/rich-results?url=${encodeURIComponent((url || auditData?.url || '').trim())}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="px-3 py-1.5 rounded-lg bg-white hover:bg-neutral-100 text-neutral-900 border border-neutral-300 text-[11px] font-bold transition flex items-center gap-1 shadow-2xs"
+                                    >
+                                      <ExternalLink className="w-3 h-3" />
+                                      <span>Google Rich Results Test</span>
+                                    </a>
                                   )}
-                                  <span>{liveVerifyLoading ? 'Re-Scraping Live URL...' : 'Verify Live URL Now (Re-Scrape)'}</span>
-                                </button>
+                                </div>
                               </div>
-                              <p className="text-[11px] text-amber-900 leading-relaxed">
-                                Neeche wali table tool ke generated draft HTML ka strict check hai (asli live website tab tak nahi badlegi jab tak aap deploy na karein). WordPress + Rank Math sites par seedha HTML overwrite karne se Rank Math dubara likh sakta hai — Title/Meta/Schema Rank Math settings me update karein, aur dhyan rakhein ki FAQPage JSON-LD ke Q&amp;A page ke visible content se match hon (Google FAQ rich results ab mostly high-authority sites ko dikhata hai).
-                              </p>
+                              <ul className="text-[11px] text-amber-950 space-y-1 list-disc pl-4 leading-relaxed">
+                                <li>
+                                  <strong>Circular Score Warning:</strong> Tool apna hi dala gaya Direct Answer aur FAQ Schema check karke AEO 100 dikhata hai. Asli proof sirf live deploy ke baad <strong>Google Search Console</strong> aur <strong>Google Rich Results Test</strong> se milega.
+                                </li>
+                                <li>
+                                  <strong>Staging Visual Check (Elementor / Slider Revolution):</strong> Slider/Hero ke <code>&lt;h1&gt;</code> ko <code>&lt;h2&gt;</code> banane se tag-based CSS styling bigad sakti hai. Pehle <strong>Staging</strong> site par test karein, aur WordPress + Rank Math par changes builder/Rank Math UI se karein.
+                                </li>
+                                <li>
+                                  <strong>Human Fact-Check Required:</strong> Direct Answer aur FAQ text AI/template se bana hai aur isme galat claim ho sakta hai. Live karne se pehle human review zaroor karein.
+                                </li>
+                              </ul>
                             </div>
 
                             {liveVerifyError && (
@@ -1641,6 +1959,85 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                               </div>
                             )}
 
+                            {/* Independent JSON-LD Schema Structural & Visible Parity Validator */}
+                            {(liveVerifyResult?.schemaValidation || fixResult.draftSchemaValidation) && (() => {
+                              const sv = liveVerifyResult?.schemaValidation || fixResult.draftSchemaValidation;
+                              return (
+                                <div className={`p-3.5 rounded-xl border space-y-2 ${sv.valid ? 'bg-emerald-50/70 border-emerald-200' : 'bg-rose-50/70 border-rose-200'}`}>
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <div className="font-bold text-neutral-900 flex items-center gap-2">
+                                      <ShieldCheck className={`w-4 h-4 shrink-0 ${sv.valid ? 'text-emerald-600' : 'text-rose-600'}`} />
+                                      <span>{sv.validatorName || 'Independent JSON-LD Schema Validator'}</span>
+                                    </div>
+                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${sv.valid ? 'bg-emerald-200 text-emerald-900' : 'bg-rose-200 text-rose-900'}`}>
+                                      {sv.passedCount}/{sv.totalChecks} Schema Rules Valid ({liveVerifyResult?.schemaValidation ? 'Live URL' : 'Draft HTML'})
+                                    </span>
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                    {(sv.checks || []).map((chk, idx) => (
+                                      <div key={idx} className="p-2 rounded-lg bg-white border border-neutral-200 flex items-start gap-2 text-[11px]">
+                                        {chk.passed ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" /> : <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />}
+                                        <div>
+                                          <div className="font-bold text-neutral-900">{chk.rule}</div>
+                                          <div className="text-neutral-500 text-[10px]">{chk.detail}</div>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                  {sv.errors?.length > 0 && (
+                                    <ul className="text-[11px] text-rose-800 list-disc pl-4 space-y-0.5">
+                                      {sv.errors.map((err, i) => <li key={i}>{err}</li>)}
+                                    </ul>
+                                  )}
+                                </div>
+                              );
+                            })()}
+
+                            {/* Playwright Screenshot Visual Diff (Staging Layout Check) */}
+                            <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 space-y-2.5">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div>
+                                  <div className="font-bold text-neutral-900">Playwright Screenshot Visual Diff (Before vs After Layout)</div>
+                                  <div className="text-[11px] text-neutral-500">
+                                    Slider / Elementor H1 ko H2 banane par design ya computed font-size badla ya nahi, screenshot me compare karein.
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={handleCaptureVisualDiff}
+                                  disabled={visualDiffLoading}
+                                  className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 disabled:opacity-60 text-white text-[11px] font-bold transition cursor-pointer flex items-center gap-1.5 shrink-0"
+                                >
+                                  {visualDiffLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
+                                  <span>{visualDiffLoading ? 'Rendering Screenshots...' : 'Capture Playwright Screenshots'}</span>
+                                </button>
+                              </div>
+
+                              {visualDiffError && (
+                                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
+                                  {visualDiffError}
+                                </div>
+                              )}
+
+                              {visualDiffResult?.available && (
+                                <div className="space-y-2.5">
+                                  <div className={`p-2.5 rounded-lg border text-[11px] font-medium ${visualDiffResult.fontSizeShrank ? 'bg-rose-50 border-rose-200 text-rose-900' : 'bg-emerald-50 border-emerald-200 text-emerald-900'}`}>
+                                    {visualDiffResult.layoutWarning}
+                                  </div>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    <div className="space-y-1">
+                                      <div className="text-[10px] font-bold text-neutral-700 uppercase">Before (Original HTML)</div>
+                                      <img src={visualDiffResult.beforeScreenshot} alt="Before Screenshot" className="w-full rounded-lg border border-neutral-300" />
+                                    </div>
+                                    <div className="space-y-1">
+                                      <div className="text-[10px] font-bold text-neutral-700 uppercase">After (Patched HTML)</div>
+                                      <img src={visualDiffResult.afterScreenshot} alt="After Screenshot" className="w-full rounded-lg border border-neutral-300" />
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+
                             {/* Automated Fixes Applied */}
                             <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200/80 space-y-2.5">
                               <span className="font-bold text-neutral-900 block text-xs">
@@ -1720,6 +2117,12 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                       {/* SUB-TAB 2: CONTENT & HEADINGS */}
                       {fixSubTab === 'content' && (
                         <div className="space-y-3 text-xs">
+                          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-[11px] flex items-start gap-2">
+                            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                            <span>
+                              <strong>Human Approval Required:</strong> Direct Answer, FAQ aur rewritten paragraphs AI/templates ne generate kiye hain — inaccurate business claims se bachne ke liye live site par daalne se pehle human review zaroor karein.
+                            </span>
+                          </div>
                           {/* Title & Meta */}
                           <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200/80 space-y-2">
                             <span className="font-bold text-neutral-500 uppercase tracking-wider block text-[10px]">
@@ -1821,6 +2224,27 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                       {/* SUB-TAB 4: OWNER-AUTHORIZED AUTO-DEPLOY (LOCAL FOLDER + GITHUB PUSH) */}
                       {fixSubTab === 'deploy' && (
                         <div className="space-y-4 text-xs">
+                          {!humanApproved && (
+                            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div className="flex items-start gap-2">
+                                <Lock className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                                <div>
+                                  <strong className="block">Auto-Apply &amp; GitHub PR Locked Pending Human Approval</strong>
+                                  <span className="text-[11px]">
+                                    Koi bhi file patch ya Pull Request tab tak nahi banegi jab tak aap Title, Meta, H1 aur FAQ text edit/review karke Approve na karein.
+                                  </span>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setFixSubTab('review')}
+                                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] shrink-0 cursor-pointer"
+                              >
+                                Go to Review &amp; Approve →
+                              </button>
+                            </div>
+                          )}
+
                           <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200 text-indigo-950 flex items-start gap-2.5">
                             <Lock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
                             <div>
@@ -1860,18 +2284,18 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                                 <button
                                   type="button"
                                   onClick={handleApplyToLocalFolder}
-                                  disabled={localApplying}
-                                  className="w-full py-2.5 px-4 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-xs active:scale-95"
+                                  disabled={!humanApproved || localApplying}
+                                  className="w-full py-2.5 px-4 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-xs active:scale-95"
                                 >
                                   {localApplying ? <RefreshCw className="w-4 h-4 animate-spin" /> : <FolderOpen className="w-4 h-4" />}
-                                  <span>{localApplying ? 'Patching Local File...' : '📁 Select Folder & Apply Fix'}</span>
+                                  <span>{!humanApproved ? '🔒 Approve Changes First' : localApplying ? 'Patching Local File...' : '📁 Select Folder & Apply Fix'}</span>
                                 </button>
 
                                 <button
                                   type="button"
                                   onClick={handlePickSpecificFile}
-                                  disabled={localApplying}
-                                  className="w-full py-2 px-3 rounded-xl bg-white hover:bg-purple-50 border border-neutral-200 hover:border-purple-300 text-neutral-700 font-semibold text-[11px] flex items-center justify-center gap-1.5 transition cursor-pointer"
+                                  disabled={!humanApproved || localApplying}
+                                  className="w-full py-2 px-3 rounded-xl bg-white hover:bg-purple-50 disabled:opacity-40 disabled:cursor-not-allowed border border-neutral-200 hover:border-purple-300 text-neutral-700 font-semibold text-[11px] flex items-center justify-center gap-1.5 transition cursor-pointer"
                                 >
                                   <FileCode className="w-3.5 h-3.5 text-purple-600" />
                                   <span>Or Pick Specific File (.html / .tsx / .php / .blade.php)</span>
@@ -1974,11 +2398,11 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
 
                               <button
                                 type="submit"
-                                disabled={ghDeploying}
-                                className="w-full py-2.5 px-4 rounded-xl bg-neutral-950 hover:bg-neutral-800 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-xs active:scale-95"
+                                disabled={!humanApproved || ghDeploying}
+                                className="w-full py-2.5 px-4 rounded-xl bg-neutral-950 hover:bg-neutral-800 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-xs active:scale-95"
                               >
                                 {ghDeploying ? <RefreshCw className="w-4 h-4 animate-spin" /> : <GitBranch className="w-4 h-4 text-indigo-400" />}
-                                <span>{ghDeploying ? 'Pushing to GitHub...' : ghMode === 'direct' ? '🚀 Commit Fix & Deploy Live' : '🚀 Create Pull Request on GitHub'}</span>
+                                <span>{!humanApproved ? '🔒 Approve Changes Before PR' : ghDeploying ? 'Pushing to GitHub...' : ghMode === 'direct' ? '🚀 Commit Fix & Deploy Live' : '🚀 Create Pull Request on GitHub'}</span>
                               </button>
 
                               {ghDeployError && (

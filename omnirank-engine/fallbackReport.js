@@ -1,16 +1,37 @@
 // Deterministic DOM-anchored heuristic generator
-import { clampSnippetWords, scoreHtmlDeterministically } from "./services/agentOptimizer.js";
+import { clampSnippetWords, expandTitleToTargetRange, extractRealPageHeadings, scoreHtmlDeterministically } from "./services/agentOptimizer.js";
 
 export function generateTriEngineFallback(content, keyword = "") {
   const { meta, body, url, rawHtml } = content;
-  const brand = (meta.title || url || "Brand").split(/[-–|:]/)[0].trim() || "Brand";
+  let hostBrand = "";
+  try {
+    const rawHost = new URL(url && url.startsWith("http") ? url : `https://${url || "brand.com"}`)
+      .hostname.replace(/^www\./, "")
+      .split(".")[0];
+    if (rawHost) hostBrand = rawHost.charAt(0).toUpperCase() + rawHost.slice(1);
+  } catch {
+    hostBrand = "";
+  }
+  const spacedTitleParts = (meta.title || "").split(/\s+(?:-|–|\||:)\s+/).map((s) => s.trim()).filter(Boolean);
+  const shortestTitlePart = spacedTitleParts.length > 1 ? spacedTitleParts[spacedTitleParts.length - 1] : "";
+  const brand =
+    hostBrand ||
+    (shortestTitlePart && shortestTitlePart.length <= 24 ? shortestTitlePart : "") ||
+    (spacedTitleParts[0] && spacedTitleParts[0].length <= 24 ? spacedTitleParts[0] : "") ||
+    "Brand";
 
-  // Auto-detect keyword from scraped title/domain if user didn't enter one
+  const realDomHeadings = rawHtml ? extractRealPageHeadings(rawHtml) : [];
+  const rawMetaHeadings = Array.isArray(meta.headings) ? meta.headings.map((h) => String(h).trim()).filter(Boolean) : [];
+  const allRealHeadings = Array.from(new Set([...realDomHeadings, ...rawMetaHeadings]));
+
+  // Auto-detect keyword strictly from real page headings or non-brand title segments (never split hyphenated words like "Take-off")
   let detectedKeyword = (keyword || "").trim();
   if (!detectedKeyword) {
-    const rawWords = (meta.title || "").split(/[-–|:]/);
-    detectedKeyword = (rawWords[1] || rawWords[0] || "online platform").trim();
-    if (detectedKeyword.length < 3) detectedKeyword = `${brand} platform`;
+    const nonBrandTitlePart = spacedTitleParts.find(
+      (part) => part.toLowerCase() !== brand.toLowerCase() && part.length >= 4
+    );
+    const firstRealHeading = allRealHeadings[0] || "";
+    detectedKeyword = nonBrandTitlePart || firstRealHeading || brand;
   }
   const kw = detectedKeyword.toLowerCase();
 
@@ -62,11 +83,12 @@ export function generateTriEngineFallback(content, keyword = "") {
   }
 
   const kwLabel = detectedKeyword.charAt(0).toUpperCase() + detectedKeyword.slice(1);
-  let recommendedTitle = `${kwLabel} | ${brand}`;
-  if (recommendedTitle.length > 60) {
-    recommendedTitle = `${kwLabel.slice(0, Math.max(20, 56 - brand.length)).replace(/\s+\S*$/, "")} | ${brand}`.slice(0, 60).trim();
-  }
-  let recommendedDescription = `Discover premier ${detectedKeyword} solutions by ${brand}. Verified architecture, measurable performance, and enterprise support.`;
+  const recommendedTitle = expandTitleToTargetRange(`${kwLabel} | ${brand}`, detectedKeyword, brand, {
+    headings: allRealHeadings,
+    existingTitle: meta.title || "",
+    bodyText: body || "",
+  });
+  let recommendedDescription = `Explore ${detectedKeyword} by ${brand}. Review available services, documented capabilities, and official page information.`;
   if (recommendedDescription.length > 160) {
     recommendedDescription = `${recommendedDescription.slice(0, 156).replace(/\s+\S*$/, "")}.`;
   }

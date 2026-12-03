@@ -217,3 +217,98 @@ export async function scrapeUrl(url) {
     renderMethod: method,
   };
 }
+
+/**
+ * Renders Before HTML and After HTML in headless Playwright Chromium to capture real visual screenshots
+ * and measure computed H1 vs demoted-H2 font sizes for staging layout verification.
+ */
+export async function captureBeforeAfterVisualDiff(beforeHtml = "", afterHtml = "", url = "https://example.com") {
+  let chromium;
+  try {
+    const pw = await import("playwright");
+    chromium = pw.chromium;
+  } catch (err) {
+    return {
+      available: false,
+      reason: `Playwright not available: ${err.message}`,
+    };
+  }
+
+  let context = null;
+  try {
+    const browser = await getSharedBrowser(chromium);
+    context = await browser.newContext({ viewport: { width: 1280, height: 760 } });
+
+    const prepareHtmlForRender = (raw) => {
+      const str = String(raw || "<html><body></body></html>");
+      if (/<base\s/i.test(str) || !url || !/^https?:\/\//i.test(url)) return str;
+      const origin = new URL(url).origin;
+      return str.replace(/<head[^>]*>/i, (m) => `${m}<base href="${origin}/">`);
+    };
+
+    const renderAndMeasure = async (raw, selectorSet) => {
+      const page = await context.newPage();
+      try {
+        await page.setContent(prepareHtmlForRender(raw), { waitUntil: "domcontentloaded", timeout: 10000 });
+        await page.waitForTimeout(700);
+        const metrics = await page.evaluate((sel) => {
+          const readStyle = (q) =>
+            Array.from(document.querySelectorAll(q)).slice(0, 4).map((el) => {
+              const cs = window.getComputedStyle(el);
+              return {
+                tag: el.tagName.toLowerCase(),
+                text: (el.textContent || "").trim().slice(0, 50),
+                fontSize: cs.fontSize,
+                fontWeight: cs.fontWeight,
+              };
+            });
+          return {
+            h1: readStyle("h1"),
+            demotedH2: sel ? readStyle('h2[data-omnirank-demoted-from="h1"]') : [],
+            scrollHeight: document.body ? document.body.scrollHeight : 0,
+          };
+        }, selectorSet);
+        const buf = await page.screenshot({ type: "png", fullPage: false });
+        return {
+          screenshot: `data:image/png;base64,${buf.toString("base64")}`,
+          metrics,
+        };
+      } finally {
+        await page.close().catch(() => {});
+      }
+    };
+
+    const beforeRes = await renderAndMeasure(beforeHtml, false);
+    const afterRes = await renderAndMeasure(afterHtml, true);
+
+    const beforeH1Sizes = beforeRes.metrics.h1.map((x) => x.fontSize);
+    const demotedH2Sizes = afterRes.metrics.demotedH2.map((x) => x.fontSize);
+    const secondaryBeforeSize = beforeH1Sizes[1] || null;
+    const secondaryAfterSize = demotedH2Sizes[0] || null;
+    const fontSizeShrank =
+      Boolean(secondaryBeforeSize && secondaryAfterSize) &&
+      parseFloat(secondaryAfterSize) < parseFloat(secondaryBeforeSize);
+
+    return {
+      available: true,
+      viewport: "1280x760",
+      beforeScreenshot: beforeRes.screenshot,
+      afterScreenshot: afterRes.screenshot,
+      beforeMetrics: beforeRes.metrics,
+      afterMetrics: afterRes.metrics,
+      fontSizeShrank,
+      layoutWarning: fontSizeShrank
+        ? `Demoted Slider/Hero H1 font-size badal gaya (${secondaryBeforeSize} -> ${secondaryAfterSize}). Tag badalne ke bajay page builder CSS class preserve karein ya staging par check karein.`
+        : "Primary & demoted heading computed font sizes visually consistent dikh rahe hain (still verify full slider animations on staging).",
+    };
+  } catch (err) {
+    return {
+      available: false,
+      reason: `Playwright visual diff unavailable: ${err.message}`,
+    };
+  } finally {
+    if (context) {
+      await context.close().catch(() => {});
+    }
+  }
+}

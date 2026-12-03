@@ -9,10 +9,17 @@ import mongoose from "mongoose";
 import { connectDB } from "./config/db.js";
 import Audit from "./models/Audit.js";
 import WeeklySubscriber from "./models/WeeklySubscriber.js";
-import { scrapeUrl } from "./scraper.js";
+import { scrapeUrl, captureBeforeAfterVisualDiff } from "./scraper.js";
 import { runAudit } from "./audit.js";
 import { exportToMarkdown, generateMetaSnippet, generateSchemaScript } from "./services/optimizer.js";
-import { runAutonomousAgentLoop, compareBeforeAfterHtml, scoreHtmlDeterministically, patchProjectSourceFile } from "./services/agentOptimizer.js";
+import {
+  runAutonomousAgentLoop,
+  compareBeforeAfterHtml,
+  scoreHtmlDeterministically,
+  patchProjectSourceFile,
+  rebuildApprovedPatch,
+} from "./services/agentOptimizer.js";
+import { validateJsonLdSchemas } from "./services/schemaValidator.js";
 import { runTechnicalAudit } from "./services/technicalAudit.js";
 import { runMultiPageCrawl } from "./services/multiPageCrawler.js";
 import { runGeoCitationProbe } from "./services/geoCitationProbe.js";
@@ -295,6 +302,7 @@ app.post("/api/audit", async (req, res) => {
     }
 
     const totalMs = Date.now() - auditStartedAt;
+    const liveSchemaValidation = validateJsonLdSchemas(content.rawHtml || "");
     console.log(`✅ Audit finished in ${(totalMs / 1000).toFixed(2)}s (scrape: ${scrapeMs}ms, renderMethod: ${content.renderMethod || "fetch"})`);
 
     res.json({
@@ -316,6 +324,7 @@ app.post("/api/audit", async (req, res) => {
       technical,
       multiPage,
       geoProbe,
+      schemaValidation: liveSchemaValidation,
       autoFix,
     });
   } catch (e) {
@@ -382,19 +391,26 @@ app.post("/api/audit/verify-fix", async (req, res) => {
       targetKw
     );
 
+    const resolvedLiveUrl = liveScraped.url || targetUrl;
+    const googleRichResultsTestUrl = `https://search.google.com/test/rich-results?url=${encodeURIComponent(resolvedLiveUrl)}`;
+    const liveSchemaValidation = validateJsonLdSchemas(liveScraped.rawHtml || "");
     const isLiveChanged = Boolean(baselineHtml) && liveScraped.rawHtml !== baselineHtml;
     res.json({
       ...verification,
       verified: true,
       verificationType: "live-url-scrape",
-      liveUrl: liveScraped.url || targetUrl,
+      isHeuristicSelfCheck: true,
+      humanReviewRequired: true,
+      liveUrl: resolvedLiveUrl,
+      googleRichResultsTestUrl,
       renderMethod: liveScraped.renderMethod,
       bodyLength: (liveScraped.body || "").length,
       isLiveChanged,
+      schemaValidation: liveSchemaValidation,
       verdict:
         Boolean(baselineHtml) && !isLiveChanged
-          ? `Live URL (${liveScraped.url || targetUrl}) abhi bhi purane HTML par hai — patch live site par deploy nahi hua (Live Score: ${verification.after.overall}/100).`
-          : `Live URL (${liveScraped.url || targetUrl}) re-scrape verified: ${verification.before.overall} -> ${verification.after.overall}/100 (${verification.scoreDelta}).`,
+          ? `Live URL (${resolvedLiveUrl}) abhi bhi purane HTML par hai — changes abhi live deploy nahi hue (Tool Heuristic Score: ${verification.after.overall}/100). Live deploy ke baad Google Rich Results Test & Search Console me validate karein.`
+          : `Live URL (${resolvedLiveUrl}) re-scrape completed (${verification.before.overall} -> ${verification.after.overall}/100 tool heuristic). Asli Google proof ke liye Rich Results Test & Search Console check karein.`,
     });
   } catch (err) {
     console.error("Verify Fix Error:", err.message);
@@ -402,10 +418,50 @@ app.post("/api/audit/verify-fix", async (req, res) => {
   }
 });
 
+// 3.65 Human Review & Approval Rebuild: Rebuilds patch ONLY from explicitly edited & approved assets
+app.post("/api/agent/rebuild-patch", async (req, res) => {
+  try {
+    const { auditId, url = "https://example.com", keyword = "", originalHtml, approvedAssets, humanApproved } = req.body || {};
+    if (humanApproved !== true) {
+      return res.status(400).json({ error: "Human review & explicit approval (humanApproved: true) zaroori hai." });
+    }
+    if (!approvedAssets || typeof approvedAssets !== "object") {
+      return res.status(400).json({ error: "approvedAssets object zaroori hai rebuild ke liye." });
+    }
+    const cachedAudit = auditId ? auditMemoryCache.get(String(auditId)) : null;
+    const baselineHtml = originalHtml || cachedAudit?.rawHtml || "";
+    const rebuilt = rebuildApprovedPatch(baselineHtml, approvedAssets, url, keyword);
+    res.json(rebuilt);
+  } catch (err) {
+    console.error("Rebuild Approved Patch Error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 3.66 Playwright Screenshot Visual Diff (Before vs After HTML layout check)
+app.post("/api/agent/visual-diff", async (req, res) => {
+  try {
+    const { auditId, url = "https://example.com", beforeHtml, afterHtml } = req.body || {};
+    const cachedAudit = auditId ? auditMemoryCache.get(String(auditId)) : null;
+    const baselineHtml = beforeHtml || cachedAudit?.rawHtml || "";
+    if (!baselineHtml || !afterHtml) {
+      return res.status(400).json({ error: "beforeHtml aur afterHtml dono zaroori hain Playwright screenshot diff ke liye." });
+    }
+    const visualDiff = await captureBeforeAfterVisualDiff(baselineHtml, afterHtml, url);
+    res.json(visualDiff);
+  } catch (err) {
+    console.error("Visual Diff Error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // 3.7 Safely patch any project's source entry/layout file (HTML, React, Next.js, PHP, Laravel, Django, Rails, Astro)
 app.post("/api/agent/patch-source", async (req, res) => {
   try {
-    const { sourceHtml, fileName = "index.html", assets = {}, url = "https://example.com", keyword = "" } = req.body;
+    const { sourceHtml, fileName = "index.html", assets = {}, url = "https://example.com", keyword = "", humanApproved } = req.body || {};
+    if (humanApproved !== true) {
+      return res.status(400).json({ error: "Auto-apply disabled: Pehle Review & Approve tab me changes review karke Approve button dabayein." });
+    }
     if (!sourceHtml || typeof sourceHtml !== "string") {
       return res.status(400).json({ error: "sourceHtml content zaroori hai." });
     }
@@ -417,7 +473,7 @@ app.post("/api/agent/patch-source", async (req, res) => {
   }
 });
 
-// 3.8 1-Click GitHub Auto-Deploy (Creates Pull Request or Direct Commit on owner's authorized repo; token is never stored)
+// 3.8 1-Click GitHub Auto-Deploy (Requires explicit Human Approval; token is never stored)
 app.post("/api/agent/github-deploy", async (req, res) => {
   try {
     const {
@@ -429,7 +485,12 @@ app.post("/api/agent/github-deploy", async (req, res) => {
       assets = {},
       url = "https://example.com",
       keyword = "",
-    } = req.body;
+      humanApproved,
+    } = req.body || {};
+
+    if (humanApproved !== true) {
+      return res.status(400).json({ error: "Auto-PR disabled: PR ya commit banane se pehle Review & Approve tab me changes approve karein." });
+    }
 
     const cleanRepo = repo.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "").replace(/\/+$/, "");
     if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(cleanRepo)) {

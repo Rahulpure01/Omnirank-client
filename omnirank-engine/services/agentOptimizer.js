@@ -2,6 +2,7 @@
 import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
 import * as cheerio from "cheerio";
+import { validateJsonLdSchemas } from "./schemaValidator.js";
 
 dotenv.config({ quiet: true });
 
@@ -105,15 +106,18 @@ export function scoreHtmlDeterministically(html, siteUrl = "https://example.com"
 
   // --- SEO (max 100) --- STRICT INDUSTRY LIMITS ---
   let seo = 0;
-  if (title.length >= 30 && title.length <= 60) {
+  if (title.length >= 45 && title.length <= 60) {
     seo += 25;
-    checks.push({ check: "Title Tag Optimal (30-60 chars)", passed: true, score: "+25 pts", detail: `"${title}" (${title.length} chars)` });
+    checks.push({ check: "Title Tag Optimal (45-60 chars)", passed: true, score: "+25 pts", detail: `"${title}" (${title.length} chars)` });
   } else if (title.length > 60) {
     seo += 12;
     checks.push({ check: "Title Exceeds 60-Char Google Limit", passed: false, score: "+12/25 pts", detail: `"${title}" (${title.length} chars — max 60 allowed)` });
+  } else if (title.length >= 30) {
+    seo += 18;
+    checks.push({ check: "Title Short (< 45 chars — Low Keyword Coverage)", passed: false, score: "+18/25 pts", detail: `"${title}" (${title.length} chars — aim for 45-60 chars to retain secondary keywords)` });
   } else if (title.length >= 10) {
-    seo += 12;
-    checks.push({ check: "Title Too Short (< 30 chars)", passed: false, score: "+12/25 pts", detail: `"${title}" (${title.length} chars; target 30-60)` });
+    seo += 10;
+    checks.push({ check: "Title Too Short (< 30 chars)", passed: false, score: "+10/25 pts", detail: `"${title}" (${title.length} chars; target 45-60)` });
   } else {
     checks.push({ check: "Title Tag Missing", passed: false, score: "0/25 pts", detail: title || "No <title> found" });
   }
@@ -285,10 +289,10 @@ export function compareBeforeAfterHtml(beforeHtml, afterHtml, siteUrl = "https:/
 
   const tagDiff = [
     {
-      field: "Title Tag (<= 60 chars)",
+      field: "Title Tag (45-60 chars)",
       before: b.title ? `${b.title} (${b.titleLength} chars)` : "Missing",
       after: a.title ? `${a.title} (${a.titleLength} chars)` : "Missing",
-      improved: a.titleLength >= 30 && a.titleLength <= 60 && (b.titleLength > 60 || b.titleLength < 30 || a.title !== b.title),
+      improved: a.titleLength >= 45 && a.titleLength <= 60 && (b.titleLength > 60 || b.titleLength < 45 || a.title !== b.title),
     },
     {
       field: "Meta Description (<= 160 chars)",
@@ -333,15 +337,16 @@ export function compareBeforeAfterHtml(beforeHtml, afterHtml, siteUrl = "https:/
   return {
     verified: false,
     verificationType: "simulated-draft",
+    isHeuristicSelfCheck: true,
+    humanReviewRequired: true,
     timestamp: new Date().toISOString(),
     before: beforeEval.scores,
     after: afterEval.scores,
     scoreDelta: delta >= 0 ? `+${delta} pts` : `${delta} pts`,
     tagDiff,
     checks: afterEval.checks,
-    verdict: delta > 0
-      ? `Draft HTML simulation: Score improved from ${beforeEval.scores.overall} to ${afterEval.scores.overall}/100 (+${delta} pts). Deploy to verify live URL.`
-      : `Draft HTML check: ${afterEval.scores.overall}/100 across SEO, AEO, and GEO.`,
+    verdict:
+      `Draft HTML self-check (heuristic): ${beforeEval.scores.overall} -> ${afterEval.scores.overall}/100 (${delta >= 0 ? `+${delta}` : delta} pts). Real proof requires deploying to staging/live and validating in Google Rich Results Test & Search Console.`,
   };
 }
 
@@ -363,10 +368,12 @@ export function evaluateOptimizedAssets(assets, keyword, initialScores = {}) {
   if (title.toLowerCase().includes(kw)) seo += 10;
   else feedback.push("Title does not explicitly contain target keyword.");
 
-  if (title.length >= 30 && title.length <= 60) seo += 8;
+  if (title.length >= 45 && title.length <= 60) seo += 8;
   else if (title.length > 60) {
     seo -= 4;
     feedback.push("Title exceeds 60 characters and will truncate in Google SERPs.");
+  } else {
+    feedback.push("Title is under 45 characters — expand slightly (45-60 chars) to retain secondary keywords.");
   }
 
   if (desc.toLowerCase().includes(kw)) seo += 5;
@@ -478,6 +485,114 @@ export function clampMaxChars(text, maxLen) {
 }
 
 /**
+ * Extracts real, non-template heading phrases (H1/H2/H3) directly from HTML or a Cheerio DOM.
+ */
+export function extractRealPageHeadings(htmlOrCheerio) {
+  const $ = typeof htmlOrCheerio === "string"
+    ? cheerio.load(htmlOrCheerio || "<html><body></body></html>")
+    : htmlOrCheerio;
+  const seen = new Set();
+  const headings = [];
+  $("h1, h2, h3").each((_, el) => {
+    const raw = $(el).text().replace(/\s+/g, " ").trim();
+    if (!raw || raw.length < 4 || raw.length > 70) return;
+    if (/\{\{[^}]+\}\}/.test(raw)) return;
+    const key = raw.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      headings.push(raw);
+    }
+  });
+  return headings;
+}
+
+/**
+ * Expands short titles (< 45 chars) strictly using REAL headings/topics scraped from the page itself.
+ * NEVER invents external services or generic modifiers (e.g. "BIM", "Engineering & Consulting") not on the page.
+ */
+export function expandTitleToTargetRange(rawTitle, keyword = "", brand = "", context = {}) {
+  if (context?.preserveExact) {
+    return clampMaxChars(rawTitle, 60);
+  }
+
+  let title = clampMaxChars(rawTitle, 60);
+  const headings = Array.isArray(context?.headings) ? context.headings : [];
+  const existingTitle = String(context?.existingTitle || "").trim();
+  const bodyText = String(context?.bodyText || "").trim();
+  const pageCorpus = `${existingTitle} ${headings.join(" ")} ${bodyText}`.toLowerCase();
+
+  const cleanBrand = String(brand || "").trim();
+  let [leftSide, rightSide] = title.includes(" | ")
+    ? title.split(/\s*\|\s*/, 2)
+    : [title, cleanBrand];
+
+  // If pageCorpus is available, ensure leftSide isn't using an invented off-page keyword/title
+  if (pageCorpus.trim().length > 40 && leftSide) {
+    const tokens = leftSide
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((t) => t.length > 2 && t !== cleanBrand.toLowerCase());
+    const groundedTokens = tokens.filter((t) => pageCorpus.includes(t));
+    if (tokens.length > 0 && groundedTokens.length === 0) {
+      const realSeed = headings[0] || existingTitle || String(keyword || "").trim();
+      if (realSeed) {
+        leftSide = clampMaxChars(realSeed, rightSide ? Math.max(20, 56 - rightSide.length) : 60);
+        title = rightSide ? `${leftSide} | ${rightSide}` : leftSide;
+      }
+    }
+  }
+
+  if (title.length >= 45 && title.length <= 60) return title;
+  if (title.length >= 45) return clampMaxChars(title, 60);
+
+  // Strictly expand < 45 chars ONLY from real headings present on the page itself
+  const usedWords = new Set(title.toLowerCase().split(/\W+/).filter((w) => w.length > 2));
+  const targetRight = rightSide && rightSide.length <= 24 ? rightSide : cleanBrand;
+
+  for (const h of headings) {
+    const cleanedHeading = h.replace(/&\s*$/, "").replace(/\s+/g, " ").trim();
+    if (!cleanedHeading || cleanedHeading.length < 4) continue;
+    const hWords = cleanedHeading.toLowerCase().split(/\W+/).filter((w) => w.length > 2);
+    if (hWords.length === 0) continue;
+    // Skip if almost identical to text already inside the title
+    const novelWords = hWords.filter((w) => !usedWords.has(w));
+    if (novelWords.length === 0) continue;
+
+    const separator = leftSide.trim().endsWith("&") ? " " : " & ";
+    const expandedLeft = `${leftSide.replace(/&\s*$/, "").trim()}${separator}${cleanedHeading}`;
+    const candidate = targetRight ? `${expandedLeft} | ${targetRight}` : expandedLeft;
+    if (candidate.length >= 45 && candidate.length <= 60) {
+      return candidate;
+    }
+    if (candidate.length > 60 && expandedLeft.length >= 40 && targetRight) {
+      const trimmedLeft = clampMaxChars(expandedLeft, Math.max(20, 57 - targetRight.length));
+      const fitted = `${trimmedLeft} | ${targetRight}`;
+      if (fitted.length >= 45 && fitted.length <= 60) {
+        return fitted;
+      }
+    }
+  }
+
+  // Try spaced segments from existingTitle if still < 45 chars
+  if (existingTitle) {
+    const existingSegments = existingTitle.split(/\s+(?:-|–|\||:)\s+/).map((s) => s.trim()).filter(Boolean);
+    for (const seg of existingSegments) {
+      const segWords = seg.toLowerCase().split(/\W+/).filter((w) => w.length > 2);
+      if (segWords.some((w) => !usedWords.has(w))) {
+        const expandedLeft = `${leftSide} – ${seg}`;
+        const candidate = clampMaxChars(targetRight ? `${expandedLeft} | ${targetRight}` : expandedLeft, 60);
+        if (candidate.length >= 45 && candidate.length <= 60) {
+          return candidate;
+        }
+      }
+    }
+  }
+
+  return clampMaxChars(title, 60);
+}
+
+/**
  * Strictly enforces 45-55 word count for AEO Direct Answer snippets.
  */
 export function clampSnippetWords(text, kw = "solutions", brand = "OmniRank") {
@@ -508,7 +623,7 @@ export function clampSnippetWords(text, kw = "solutions", brand = "OmniRank") {
  * Enforces strictly ONE primary <h1> per page: converts any extra <h1> tags to <h2>
  * while preserving their attributes and inner HTML.
  */
-function consolidateSingleH1($, fallbackH1, kw, patchLog) {
+function consolidateSingleH1($, fallbackH1, kw, patchLog, preserveExactH1 = false) {
   const h1Els = $("h1");
   if (h1Els.length === 0) {
     const targetContainer = $("main").length > 0 ? $("main").first() : $("body");
@@ -520,21 +635,34 @@ function consolidateSingleH1($, fallbackH1, kw, patchLog) {
   if (h1Els.length > 1) {
     const firstText = h1Els.eq(0).text().trim();
     const secondText = h1Els.eq(1).text().trim();
-    // If hero split one headline across two short adjacent <h1> elements (e.g. "Quantity Take-Off &" + "Radiology Services"), keep them clear and demote secondary H1s to H2
+    let touchedBuilderSlider = false;
+    // Demote secondary H1s to H2 while marking data-omnirank-demoted-from="h1" so staging visual checks can inspect CSS impact
     h1Els.slice(1).each((_, el) => {
       const $el = $(el);
+      if ($el.closest("sr7-module, rs-module, .rev_slider, .elementor-widget-heading").length > 0) {
+        touchedBuilderSlider = true;
+      }
       const attrs = Object.entries(el.attribs || {})
         .map(([k, v]) => ` ${k}="${String(v).replace(/"/g, "&quot;")}"`)
         .join("");
-      $el.replaceWith(`<h2${attrs}>${$el.html() || ""}</h2>`);
+      $el.replaceWith(`<h2${attrs} data-omnirank-demoted-from="h1">${$el.html() || ""}</h2>`);
     });
-    if (firstText.endsWith("&") && secondText) {
+    if (!preserveExactH1 && firstText.endsWith("&") && secondText) {
       h1Els.eq(0).text(`${firstText} ${secondText}`);
     }
-    patchLog.push(`Consolidated ${h1Els.length} H1 tags into 1 primary <h1> (converted ${h1Els.length - 1} extra H1(s) to <h2>)`);
+    patchLog.push(
+      touchedBuilderSlider
+        ? `Converted ${h1Els.length - 1} Slider/Elementor secondary H1(s) to <h2> (test CSS styling on staging first)`
+        : `Consolidated ${h1Els.length} H1 tags into 1 primary <h1> (converted ${h1Els.length - 1} extra H1(s) to <h2>)`
+    );
   }
 
   const $firstH1 = $("h1").first();
+  if (preserveExactH1 && fallbackH1) {
+    $firstH1.text(fallbackH1);
+    patchLog.push(`Applied human-approved primary <h1>: "${fallbackH1}"`);
+    return;
+  }
   const currentH1Text = $firstH1.text().trim();
   const h1Lower = currentH1Text.toLowerCase();
   const kwTokens = kw
@@ -556,15 +684,16 @@ function consolidateSingleH1($, fallbackH1, kw, patchLog) {
 /**
  * Builds consistent visible FAQ question shared between HTML body and FAQPage JSON-LD.
  */
-function buildFaqQuestion(brand, kw) {
-  return `What does ${brand} provide for ${kw}?`;
+function buildFaqQuestion(brand, kw, customQuestion = "") {
+  const trimmed = String(customQuestion || "").trim();
+  return trimmed || `What does ${brand} provide for ${kw}?`;
 }
 
 /**
  * Builds the visible 45-55 word AEO Direct Answer Q&A block.
  */
-function buildDirectAnswerBox(brand, kw, strictSnippet) {
-  const faqQuestion = buildFaqQuestion(brand, kw);
+function buildDirectAnswerBox(brand, kw, strictSnippet, customQuestion = "") {
+  const faqQuestion = buildFaqQuestion(brand, kw, customQuestion);
   return `\n<!-- OmniRank AEO Position 0 Voice & Direct Answer Snippet -->
 <div class="omnirank-direct-answer" style="max-width: 80rem; margin: 20px auto; padding: 0 16px; box-sizing: border-box;">
   <section style="border: 1px solid rgba(124, 58, 237, 0.25); border-left: 4px solid #7c3aed; background: rgba(124, 58, 237, 0.05); padding: 18px 22px; border-radius: 8px; font-family: system-ui, -apple-system, sans-serif;">
@@ -580,8 +709,8 @@ function buildDirectAnswerBox(brand, kw, strictSnippet) {
  * Ensures Schema.org JSON-LD always contains a WebPage node and an FAQPage node whose Q&A
  * matches the visible `.omnirank-direct-answer` content verbatim (Google structured data compliance).
  */
-function syncMatchedSchemaJsonLd(rawSchema, title, description, siteUrl, brand, kw, strictSnippet) {
-  const faqQuestion = buildFaqQuestion(brand, kw);
+function syncMatchedSchemaJsonLd(rawSchema, title, description, siteUrl, brand, kw, strictSnippet, customQuestion = "") {
+  const faqQuestion = buildFaqQuestion(brand, kw, customQuestion);
   const webPageNode = {
     "@type": "WebPage",
     "name": title,
@@ -629,20 +758,38 @@ function applyHeadSeoTags($, assets, siteUrl, brand, patchLog, keyword = "") {
   }
   const $head = $("head");
   const kwLower = (keyword || "").toLowerCase().trim();
-  const cleanCandidateTitle = (assets.title || "").replace(/^\s*\|\s*/, "").trim();
-  const fallbackTitle = clampMaxChars(keyword ? `${keyword} | ${brand}` : `${brand} - Official Platform`, 60);
-  const targetTitle = clampMaxChars(cleanCandidateTitle.length >= 12 ? cleanCandidateTitle : fallbackTitle, 60);
-
+  const pageHeadings = extractRealPageHeadings($);
   const existingTitle = $("title").first().text().trim();
+  const bodyText = $("body").text().replace(/\s+/g, " ").trim();
+  const cleanCandidateTitle = (assets.title || "").replace(/^\s*\|\s*/, "").trim();
+  const titleContext = {
+    headings: pageHeadings,
+    existingTitle,
+    bodyText,
+    preserveExact: Boolean(assets.preserveExactTitle),
+  };
+  const fallbackTitle = expandTitleToTargetRange(
+    keyword ? `${keyword} | ${brand}` : (existingTitle || brand),
+    keyword,
+    brand,
+    titleContext
+  );
+  const targetTitle = expandTitleToTargetRange(
+    cleanCandidateTitle.length >= 12 ? cleanCandidateTitle : fallbackTitle,
+    keyword,
+    brand,
+    titleContext
+  );
+
   const existingHasKw = kwLower && existingTitle.toLowerCase().includes(kwLower);
   const candidateHasKw = kwLower && targetTitle.toLowerCase().includes(kwLower);
 
   if ($("title").length > 0) {
-    if (existingTitle.length >= 30 && existingTitle.length <= 60 && existingHasKw && !candidateHasKw) {
+    if (!assets.preserveExactTitle && existingTitle.length >= 45 && existingTitle.length <= 60 && existingHasKw && !candidateHasKw) {
       patchLog.push(`Preserved optimal keyword-aligned <title> (${existingTitle.length} chars)`);
     } else {
       $("title").first().text(targetTitle);
-      patchLog.push(`Updated <title> tag (${targetTitle.length} chars, <= 60 limit)`);
+      patchLog.push(`Updated <title> tag (${targetTitle.length} chars, grounded in page content)`);
     }
   } else {
     $head.prepend(`\n  <title>${targetTitle}</title>`);
@@ -698,7 +845,9 @@ function applyHeadSeoTags($, assets, siteUrl, brand, patchLog, keyword = "") {
   setOrAppendMeta("og:description", finalDescForOg);
   patchLog.push("Injected Open Graph social sharing tags");
 
-  const strictSnippet = clampSnippetWords(assets.directAnswerSnippet || "", keyword || brand, brand);
+  const strictSnippet = assets.preserveExactSnippet
+    ? String(assets.directAnswerSnippet || "").trim()
+    : clampSnippetWords(assets.directAnswerSnippet || "", keyword || brand, brand);
   const matchedSchema = syncMatchedSchemaJsonLd(
     assets.schemaJsonLd,
     finalTitleForOg,
@@ -706,7 +855,8 @@ function applyHeadSeoTags($, assets, siteUrl, brand, patchLog, keyword = "") {
     siteUrl,
     brand,
     keyword || brand,
-    strictSnippet
+    strictSnippet,
+    assets.faqQuestion || ""
   );
   $('script[type="application/ld+json"]#omnirank-schema').remove();
   const schemaStr = JSON.stringify(matchedSchema, null, 2);
@@ -1242,12 +1392,14 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
   }
 
   // 10. Consolidate strictly 1 primary <h1> (demote extra H1 tags to <h2>) & align with keyword
-  consolidateSingleH1($, assets.h1 || kw, kw, patchLog);
+  consolidateSingleH1($, assets.h1 || kw, kw, patchLog, Boolean(assets.preserveExactH1));
 
-  // 11. Injects AEO Position 0 Direct Answer Snippet (45-55 words matching visible Q&A & FAQ schema)
-  const strictSnippet = clampSnippetWords(assets.directAnswerSnippet || "", kw, brand);
+  // 11. Injects AEO Position 0 Direct Answer Snippet (matching visible Q&A & FAQ schema)
+  const strictSnippet = assets.preserveExactSnippet
+    ? String(assets.directAnswerSnippet || "").trim()
+    : clampSnippetWords(assets.directAnswerSnippet || "", kw, brand);
   $(".omnirank-direct-answer").remove();
-  const directAnswerHtml = buildDirectAnswerBox(brand, kw, strictSnippet);
+  const directAnswerHtml = buildDirectAnswerBox(brand, kw, strictSnippet, assets.faqQuestion || "");
 
   const mainSections = $("main > section");
   if (mainSections.length >= 2) {
@@ -1280,31 +1432,41 @@ export function patchFullHtmlWithOptimizedAssets(rawHtml, assets, siteUrl = "htt
  * Algorithmic generator fallback in case Gemini times out or is busy.
  */
 function generateAlgorithmicFix(auditData, keyword, url, iteration = 1) {
-  const kw = (keyword || "solution").trim();
-  const kwClean = kw.replace(/[^a-zA-Z0-9 ]/g, " ").replace(/\s+/g, " ").trim() || "Digital Solutions";
+  const rawHtml = auditData?.rawHtml || "";
+  const pageHeadings = rawHtml ? extractRealPageHeadings(rawHtml) : [];
+  const $raw = rawHtml ? cheerio.load(rawHtml) : null;
+  const existingTitle = $raw ? $raw("title").first().text().trim() : "";
+  const bodyText = $raw ? $raw("body").text().replace(/\s+/g, " ").trim() : "";
+
+  const kw = (keyword || pageHeadings[0] || existingTitle || "Website").trim();
+  const kwClean = kw.replace(/[^a-zA-Z0-9 &-]/g, " ").replace(/\s+/g, " ").trim() || "Website";
   const capitalizedKw = kwClean.replace(/\b\w/g, (c) => c.toUpperCase());
   const domain = (url || "example.com").replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
-  const brand = domain.split(".")[0]?.toUpperCase() || "OmniRank";
+  const rawBrand = domain.split(".")[0] || "Brand";
+  const brand = rawBrand.charAt(0).toUpperCase() + rawBrand.slice(1);
 
-  const title = clampMaxChars(
-    iteration === 1 ? `${capitalizedKw} | ${brand} Solutions` : `${capitalizedKw} Enterprise Platform | ${brand}`,
-    60
+  const title = expandTitleToTargetRange(
+    `${capitalizedKw} | ${brand}`,
+    capitalizedKw,
+    brand,
+    { headings: pageHeadings, existingTitle, bodyText }
   );
 
   const metaDescription = clampMaxChars(
     iteration === 1
-      ? `Discover top-tier ${kwClean} solutions by ${brand}. Verified architecture, measurable delivery, and enterprise support.`
-      : `Explore verified ${kwClean} strategies, structured workflows, and expert engineering solutions delivered by ${brand}.`,
+      ? `Explore ${kwClean} at ${brand}. Detailed overview of services, capabilities, and direct resources.`
+      : `${brand} provides ${kwClean}. Review documented workflows, service capabilities, and official contact details.`,
     160
   );
 
-  const h1 = `${capitalizedKw} | ${brand} Enterprise Solutions`;
-  const h2Headings = [
-    `What is ${capitalizedKw} and How Does It Work?`,
-    `Core Benefits & Key Performance Factors of ${capitalizedKw}`,
-    `Step-by-Step Implementation Framework`,
-    `Frequently Asked Questions About ${capitalizedKw}`,
-  ];
+  const h1 = pageHeadings[0] || `${capitalizedKw} – ${brand}`;
+  const h2Headings = pageHeadings.length >= 2
+    ? pageHeadings.slice(1, 5)
+    : [
+        `Overview of ${capitalizedKw}`,
+        `Key Services & Capabilities`,
+        `Frequently Asked Questions About ${capitalizedKw}`,
+      ];
 
   const directAnswerSnippet = clampSnippetWords(
     `${brand} delivers verified ${kwClean} solutions combining structured architectures, deterministic workflows, and measurable execution benchmarks so organizations accelerate operational efficiency and discoverability across modern search engines.`,
@@ -1553,19 +1715,30 @@ export async function runAutonomousAgentLoop(auditData, keyword = "", url = "", 
   } catch {
     // ignore invalid URL
   }
-  const normalizedTitle = clampMaxChars(currentAssets.title || fallbackSeed.title, 60);
+  const pageHeadings = targetRawHtml ? extractRealPageHeadings(targetRawHtml) : [];
+  const $targetDom = targetRawHtml ? cheerio.load(targetRawHtml) : null;
+  const existingDomTitle = $targetDom ? $targetDom("title").first().text().trim() : "";
+  const domBodyText = $targetDom ? $targetDom("body").text().replace(/\s+/g, " ").trim() : "";
+  const normalizedBrand = hostnameBrand.charAt(0).toUpperCase() + hostnameBrand.slice(1);
+  const normalizedTitle = expandTitleToTargetRange(
+    currentAssets.title || fallbackSeed.title,
+    targetKw,
+    normalizedBrand,
+    { headings: pageHeadings, existingTitle: existingDomTitle, bodyText: domBodyText }
+  );
   const normalizedMeta = clampMaxChars(currentAssets.metaDescription || fallbackSeed.metaDescription, 160);
-  const normalizedBrand = hostnameBrand.toUpperCase();
   const normalizedSnippet = clampSnippetWords(
     currentAssets.directAnswerSnippet || fallbackSeed.directAnswerSnippet,
     targetKw,
     normalizedBrand
   );
+  const faqQuestion = buildFaqQuestion(normalizedBrand, targetKw, currentAssets.faqQuestion || "");
   currentAssets = {
     ...currentAssets,
     title: normalizedTitle,
     metaDescription: normalizedMeta,
     h1: clampMaxChars(currentAssets.h1 || fallbackSeed.h1 || targetKw, 70),
+    faqQuestion,
     directAnswerSnippet: normalizedSnippet,
     schemaJsonLd: syncMatchedSchemaJsonLd(
       currentAssets.schemaJsonLd,
@@ -1574,19 +1747,22 @@ export async function runAutonomousAgentLoop(auditData, keyword = "", url = "", 
       targetUrl,
       normalizedBrand,
       targetKw,
-      normalizedSnippet
+      normalizedSnippet,
+      faqQuestion
     ),
   };
 
   const readyToPasteHtml = buildReadyToPasteHtml(currentAssets, targetUrl);
   const patched = patchFullHtmlWithOptimizedAssets(targetRawHtml, currentAssets, targetUrl, targetKw);
   const verification = compareBeforeAfterHtml(targetRawHtml, patched.fullPageHtml, targetUrl, targetKw);
+  const draftSchemaValidation = validateJsonLdSchemas(patched.fullPageHtml);
 
   const finalScores = verification.after;
 
   return {
     targetScore,
     targetReached: finalScores.overall >= targetScore,
+    humanApproved: false,
     totalLoops: iterations.length,
     initialScores: deterministicBaseline || initialScores,
     finalScores,
@@ -1597,5 +1773,70 @@ export async function runAutonomousAgentLoop(auditData, keyword = "", url = "", 
     patchSummary: patched.patchSummary,
     patchedImagesCount: patched.patchedImagesCount,
     verification,
+    draftSchemaValidation,
+  };
+}
+
+/**
+ * Rebuilds full patched HTML, snippet, verification, and independent JSON-LD validation
+ * after a human explicitly edits and approves the proposed changes.
+ */
+export function rebuildApprovedPatch(rawHtml = "", approvedAssets = {}, targetUrl = "https://example.com", keyword = "") {
+  const cleanTitle = clampMaxChars(approvedAssets.title || "", 60);
+  const cleanMeta = clampMaxChars(approvedAssets.metaDescription || "", 160);
+  const cleanH1 = String(approvedAssets.h1 || "").trim();
+  const cleanH2s = Array.isArray(approvedAssets.h2Headings) ? approvedAssets.h2Headings.filter(Boolean) : [];
+  const cleanSnippet = String(approvedAssets.directAnswerSnippet || "").trim();
+  let hostBrand = "Brand";
+  try {
+    const h = new URL(targetUrl.startsWith("http") ? targetUrl : `https://${targetUrl}`).hostname
+      .replace(/^www\./, "")
+      .split(".")[0];
+    if (h) hostBrand = h.charAt(0).toUpperCase() + h.slice(1);
+  } catch {
+    // ignore
+  }
+  const faqQuestion = buildFaqQuestion(hostBrand, keyword || cleanTitle, approvedAssets.faqQuestion || "");
+  const syncedSchema = syncMatchedSchemaJsonLd(
+    approvedAssets.schemaJsonLd || null,
+    cleanTitle,
+    cleanMeta,
+    targetUrl,
+    hostBrand,
+    keyword || cleanTitle,
+    cleanSnippet,
+    faqQuestion
+  );
+
+  const rebuiltAssets = {
+    ...approvedAssets,
+    title: cleanTitle,
+    metaDescription: cleanMeta,
+    h1: cleanH1,
+    h2Headings: cleanH2s,
+    faqQuestion,
+    directAnswerSnippet: cleanSnippet,
+    schemaJsonLd: syncedSchema,
+    preserveExactTitle: true,
+    preserveExactH1: Boolean(cleanH1),
+    preserveExactSnippet: Boolean(cleanSnippet),
+  };
+
+  const readyToPasteHtml = buildReadyToPasteHtml(rebuiltAssets, targetUrl);
+  const patched = patchFullHtmlWithOptimizedAssets(rawHtml, rebuiltAssets, targetUrl, keyword);
+  const verification = compareBeforeAfterHtml(rawHtml, patched.fullPageHtml, targetUrl, keyword);
+  const draftSchemaValidation = validateJsonLdSchemas(patched.fullPageHtml);
+
+  return {
+    humanApproved: true,
+    approvedAt: new Date().toISOString(),
+    optimizedAssets: rebuiltAssets,
+    readyToPasteHtml,
+    fullPageHtml: patched.fullPageHtml,
+    patchSummary: patched.patchSummary,
+    patchedImagesCount: patched.patchedImagesCount,
+    finalScores: verification.after,
+    verification,
+    draftSchemaValidation,
   };
 }
