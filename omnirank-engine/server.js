@@ -429,7 +429,11 @@ app.post("/api/agent/rebuild-patch", async (req, res) => {
       return res.status(400).json({ error: "approvedAssets object zaroori hai rebuild ke liye." });
     }
     const cachedAudit = auditId ? auditMemoryCache.get(String(auditId)) : null;
-    const baselineHtml = originalHtml || cachedAudit?.rawHtml || "";
+    let baselineHtml = originalHtml || cachedAudit?.rawHtml || "";
+    if (!baselineHtml && url && /^https?:\/\//i.test(url)) {
+      const liveBaseline = await scrapeUrl(url);
+      baselineHtml = liveBaseline.rawHtml || "";
+    }
     const rebuilt = rebuildApprovedPatch(baselineHtml, approvedAssets, url, keyword);
     res.json(rebuilt);
   } catch (err) {
@@ -443,7 +447,11 @@ app.post("/api/agent/visual-diff", async (req, res) => {
   try {
     const { auditId, url = "https://example.com", beforeHtml, afterHtml } = req.body || {};
     const cachedAudit = auditId ? auditMemoryCache.get(String(auditId)) : null;
-    const baselineHtml = beforeHtml || cachedAudit?.rawHtml || "";
+    let baselineHtml = beforeHtml || cachedAudit?.rawHtml || "";
+    if (!baselineHtml && url && /^https?:\/\//i.test(url)) {
+      const liveBaseline = await scrapeUrl(url);
+      baselineHtml = liveBaseline.rawHtml || "";
+    }
     if (!baselineHtml || !afterHtml) {
       return res.status(400).json({ error: "beforeHtml aur afterHtml dono zaroori hain Playwright screenshot diff ke liye." });
     }

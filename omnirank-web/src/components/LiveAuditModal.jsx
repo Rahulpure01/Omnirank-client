@@ -22,7 +22,7 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
   const [isFixing, setIsFixing] = useState(false);
   const [fixResult, setFixResult] = useState(null);
   const [fixError, setFixError] = useState(null);
-  const [fixSubTab, setFixSubTab] = useState('review'); // 'review', 'fullpage', 'diff', 'code', 'content', 'loop', 'deploy'
+  const [fixSubTab, setFixSubTab] = useState('diff'); // 'diff', 'content', 'fullpage', 'code', 'loop', 'review', 'deploy'
   const [downloadedHtml, setDownloadedHtml] = useState(false);
   const [humanApproved, setHumanApproved] = useState(false);
   const [approvingChanges, setApprovingChanges] = useState(false);
@@ -135,11 +135,11 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
 
       setAuditData(data);
 
-      // Populate draft proposal for human review (auto-apply stays disabled until approved)
+      // Populate draft proposal starting on Draft Check & Visual Diff (Review & Approve comes after inspecting checks)
       if (data.autoFix) {
         setFixResult(data.autoFix);
         syncDraftAssetsFromFix(data.autoFix);
-        setFixSubTab('review');
+        setFixSubTab('diff');
         setActiveTab('autofix');
       }
 
@@ -192,7 +192,7 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
 
       setFixResult(data);
       syncDraftAssetsFromFix(data);
-      setFixSubTab('review');
+      setFixSubTab('diff');
     } catch (err) {
       setFixError(err.message || 'Auto-fix agent encountered an issue. Please try again.');
     } finally {
@@ -200,11 +200,15 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
     }
   };
 
-  // Handle human edits in Review & Approve tab (resets approval until user explicitly clicks Approve)
+  // Handle human edits in Review & Approve tab (resets approval & stale deploy badges until user explicitly clicks Approve)
   const handleDraftFieldChange = (field, value) => {
     setDraftAssets((prev) => ({ ...prev, [field]: value }));
     setHumanApproved(false);
     setApproveError(null);
+    setLocalApplyResult(null);
+    setLocalApplyError(null);
+    setGhDeployResult(null);
+    setGhDeployError(null);
   };
 
   // Explicit Review & Approve step: rebuilds HTML & JSON-LD from human-edited fields
@@ -251,6 +255,8 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
       }));
       setHumanApproved(true);
       setVisualDiffResult(null);
+      setLocalApplyResult(null);
+      setGhDeployResult(null);
     } catch (err) {
       setApproveError(err.message || 'Approval rebuild failed.');
     } finally {
@@ -361,7 +367,7 @@ export default function LiveAuditModal({ isOpen, onClose, initialUrl = '' }) {
       if (data.autoFix) {
         setFixResult(data.autoFix);
         syncDraftAssetsFromFix(data.autoFix);
-        setFixSubTab('review');
+        setFixSubTab('diff');
         setActiveTab('autofix');
       }
     } catch (err) {
@@ -1524,9 +1530,74 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                         </div>
                       </div>
 
-                      {/* Sub-Navigation for Fixed Deliverables */}
-                      <div className="flex items-center justify-between gap-2 border-b border-neutral-200 pb-2 flex-wrap">
+                      {/* Workflow Ordered Step Tabs: 1. Inspect Draft Checks & Code -> 2. Review & Approve -> 3. Auto-Deploy & Verify Live */}
+                      <div className="space-y-2 border-b border-neutral-200 pb-2.5">
                         <div className="flex gap-1.5 sm:gap-2 flex-wrap">
+                          <button
+                            onClick={() => setFixSubTab('diff')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                              fixSubTab === 'diff'
+                                ? 'bg-emerald-600 text-white shadow-2xs'
+                                : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                            }`}
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>1. Draft Check &amp; Visual Diff</span>
+                            {(fixResult.patchSummary || []).length > 0 && (
+                              <span className={`px-1.5 py-0.2 rounded-full text-[9px] ${fixSubTab === 'diff' ? 'bg-white/20 text-white' : 'bg-emerald-200 text-emerald-900'}`}>
+                                {fixResult.patchSummary.length}
+                              </span>
+                            )}
+                          </button>
+
+                          <button
+                            onClick={() => setFixSubTab('content')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                              fixSubTab === 'content'
+                                ? 'bg-neutral-900 text-white shadow-2xs'
+                                : 'bg-neutral-100 text-neutral-600 hover:text-neutral-900'
+                            }`}
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>2. Content</span>
+                          </button>
+
+                          <button
+                            onClick={() => setFixSubTab('fullpage')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                              fixSubTab === 'fullpage'
+                                ? 'bg-purple-600 text-white shadow-2xs'
+                                : 'bg-neutral-100 text-neutral-600 hover:text-neutral-900'
+                            }`}
+                          >
+                            <FileCode className="w-3.5 h-3.5" />
+                            <span>3. Full index.html</span>
+                          </button>
+
+                          <button
+                            onClick={() => setFixSubTab('code')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                              fixSubTab === 'code'
+                                ? 'bg-neutral-900 text-white shadow-2xs'
+                                : 'bg-neutral-100 text-neutral-600 hover:text-neutral-900'
+                            }`}
+                          >
+                            <Code className="w-3.5 h-3.5" />
+                            <span>4. Snippet Only</span>
+                          </button>
+
+                          <button
+                            onClick={() => setFixSubTab('loop')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                              fixSubTab === 'loop'
+                                ? 'bg-neutral-900 text-white shadow-2xs'
+                                : 'bg-neutral-100 text-neutral-600 hover:text-neutral-900'
+                            }`}
+                          >
+                            <Layers className="w-3.5 h-3.5" />
+                            <span>5. Loop Log</span>
+                          </button>
+
                           <button
                             onClick={() => setFixSubTab('review')}
                             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
@@ -1538,7 +1609,7 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                             }`}
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>✍️ Review &amp; Approve</span>
+                            <span>6. Review &amp; Approve</span>
                             <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-black ${
                               fixSubTab === 'review'
                                 ? 'bg-white/20 text-white'
@@ -1551,71 +1622,6 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                           </button>
 
                           <button
-                            onClick={() => setFixSubTab('fullpage')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                              fixSubTab === 'fullpage'
-                                ? 'bg-purple-600 text-white shadow-2xs'
-                                : 'bg-neutral-100 text-neutral-600 hover:text-neutral-900'
-                            }`}
-                          >
-                            <FileCode className="w-3.5 h-3.5" />
-                            <span>🌟 Fully-Coded index.html</span>
-                          </button>
-
-                          <button
-                            onClick={() => setFixSubTab('diff')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                              fixSubTab === 'diff'
-                                ? 'bg-emerald-600 text-white shadow-2xs'
-                                : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
-                            }`}
-                          >
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            <span>📋 Draft Check &amp; Live Verify</span>
-                            {(fixResult.patchSummary || []).length > 0 && (
-                              <span className={`px-1.5 py-0.2 rounded-full text-[9px] ${fixSubTab === 'diff' ? 'bg-white/20 text-white' : 'bg-emerald-200 text-emerald-900'}`}>
-                                {fixResult.patchSummary.length}
-                              </span>
-                            )}
-                          </button>
-
-                          <button
-                            onClick={() => setFixSubTab('code')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                              fixSubTab === 'code'
-                                ? 'bg-neutral-900 text-white shadow-2xs'
-                                : 'bg-neutral-100 text-neutral-600 hover:text-neutral-900'
-                            }`}
-                          >
-                            <Code className="w-3.5 h-3.5" />
-                            <span>Snippet Only</span>
-                          </button>
-
-                          <button
-                            onClick={() => setFixSubTab('content')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                              fixSubTab === 'content'
-                                ? 'bg-neutral-900 text-white shadow-2xs'
-                                : 'bg-neutral-100 text-neutral-600 hover:text-neutral-900'
-                            }`}
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                            <span>Content</span>
-                          </button>
-
-                          <button
-                            onClick={() => setFixSubTab('loop')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                              fixSubTab === 'loop'
-                                ? 'bg-neutral-900 text-white shadow-2xs'
-                                : 'bg-neutral-100 text-neutral-600 hover:text-neutral-900'
-                            }`}
-                          >
-                            <Layers className="w-3.5 h-3.5" />
-                            <span>Agent Loop Log</span>
-                          </button>
-
-                          <button
                             onClick={() => setFixSubTab('deploy')}
                             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                               fixSubTab === 'deploy'
@@ -1624,51 +1630,69 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                             }`}
                           >
                             <FolderOpen className="w-3.5 h-3.5" />
-                            <span>🚀 Auto-Deploy Fix</span>
+                            <span>7. Auto-Deploy &amp; Verify Live</span>
                           </button>
                         </div>
 
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={handlePreviewFixedHtml}
-                            disabled={!humanApproved}
-                            title={humanApproved ? 'Preview approved HTML in browser' : 'Pehle Review & Approve karein'}
-                            className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs active:scale-95"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            <span>Preview HTML</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!humanApproved}
-                            onClick={() => handleCopyAllCode(fixSubTab === 'code' ? fixResult.readyToPasteHtml : (fixResult.fullPageHtml || fixResult.readyToPasteHtml))}
-                            title={humanApproved ? 'Copy approved HTML' : 'Pehle Review & Approve karein'}
-                            className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs active:scale-95"
-                          >
-                            {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                            <span>{copiedCode ? 'Copied HTML!' : (fixSubTab === 'code' ? 'Copy Snippet' : 'Copy Full HTML')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleDownloadFixedHtml}
-                            disabled={!humanApproved}
-                            title={humanApproved ? 'Download approved .html file' : 'Pehle Review & Approve karein'}
-                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer active:scale-95 flex items-center gap-1.5 shadow-2xs"
-                          >
-                            {downloadedHtml ? (
-                              <>
-                                <Check className="w-3.5 h-3.5 text-white" />
-                                <span>Downloaded!</span>
-                              </>
-                            ) : (
-                              <>
-                                {!humanApproved && <Lock className="w-3 h-3 text-white" />}
-                                <Download className="w-3.5 h-3.5 text-white" />
-                                <span>{humanApproved ? 'Download .HTML' : 'Download Locked'}</span>
-                              </>
-                            )}
-                          </button>
+                        {/* Dedicated Approved Export Actions Bar */}
+                        <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                          <span className="text-[11px] font-semibold text-neutral-500">
+                            {humanApproved
+                              ? '✅ Changes approved — Export, Preview & Auto-Deploy unlocked'
+                              : '🔒 Export & Deploy locked — pehle Step 1-5 check karein, phir Step 6 (Review & Approve) karein'}
+                          </span>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={handlePreviewFixedHtml}
+                              disabled={!humanApproved}
+                              title={humanApproved ? 'Preview approved HTML in browser' : 'Pehle Step 6: Review & Approve karein'}
+                              className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs active:scale-95"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Preview HTML</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!humanApproved}
+                              onClick={() => handleCopyAllCode(fixResult.fullPageHtml || fixResult.readyToPasteHtml)}
+                              title={humanApproved ? 'Copy full approved HTML' : 'Pehle Step 6: Review & Approve karein'}
+                              className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs active:scale-95"
+                            >
+                              {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                              <span>{copiedCode ? 'Copied!' : 'Copy Full HTML'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!humanApproved}
+                              onClick={() => handleCopyAllCode(fixResult.readyToPasteHtml || '')}
+                              title={humanApproved ? 'Copy compact head + FAQ snippet only' : 'Pehle Step 6: Review & Approve karein'}
+                              className="px-3 py-1.5 rounded-lg bg-neutral-700 hover:bg-neutral-600 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 shadow-2xs active:scale-95"
+                            >
+                              <Code className="w-3.5 h-3.5" />
+                              <span>Copy Snippet</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleDownloadFixedHtml}
+                              disabled={!humanApproved}
+                              title={humanApproved ? 'Download approved .html file' : 'Pehle Step 6: Review & Approve karein'}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition cursor-pointer active:scale-95 flex items-center gap-1.5 shadow-2xs"
+                            >
+                              {downloadedHtml ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-white" />
+                                  <span>Downloaded!</span>
+                                </>
+                              ) : (
+                                <>
+                                  {!humanApproved && <Lock className="w-3 h-3 text-white" />}
+                                  <Download className="w-3.5 h-3.5 text-white" />
+                                  <span>{humanApproved ? 'Download .HTML' : 'Download Locked'}</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
                         </div>
                       </div>
 
@@ -2426,6 +2450,30 @@ ${JSON.stringify(fixResult.optimizedAssets?.schemaJsonLd || {}, null, 2)}
                                   </div>
                                   <div className="text-[10px] text-emerald-700">
                                     File: <code>{ghDeployResult.filePath}</code> ({ghDeployResult.projectType})
+                                  </div>
+                                  <div className="pt-1.5 border-t border-emerald-200 flex flex-wrap gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setFixSubTab('diff');
+                                        handleVerifyLiveUrl();
+                                      }}
+                                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Globe className="w-3 h-3" />
+                                      <span>Re-Scrape Live URL Now</span>
+                                    </button>
+                                    {(url || auditData?.url) && (
+                                      <a
+                                        href={`https://search.google.com/test/rich-results?url=${encodeURIComponent((url || auditData?.url || '').trim())}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="px-2.5 py-1 rounded-lg bg-white hover:bg-neutral-100 border border-emerald-300 text-neutral-900 text-[10px] font-bold inline-flex items-center gap-1"
+                                      >
+                                        <ExternalLink className="w-3 h-3" />
+                                        <span>Google Rich Results Test</span>
+                                      </a>
+                                    )}
                                   </div>
                                 </div>
                               )}
