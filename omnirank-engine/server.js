@@ -53,6 +53,8 @@ app.get("/test-scrape", async (req, res) => {
       headings: data.meta?.headings,
       bodyLength: data.body ? data.body.length : 0,
       bodyPreview: data.body ? data.body.slice(0, 300) + "..." : "",
+      rawHtmlLength: data.rawHtml ? data.rawHtml.length : 0,
+      rawHtmlPreview: data.rawHtml ? data.rawHtml.slice(0, 500) : "",
       jsonLdCount: (data.meta?.jsonLd || []).length,
     });
   } catch (err) {
@@ -189,20 +191,6 @@ app.get("/api/test-resend", async (req, res) => {
     res.status(response.status).json({ httpStatus: response.status, data });
   } catch (err) {
     res.status(500).json({ error: err.message });
-  }
-});
-
-// 2. Scraper debug endpoint
-app.get("/test-scrape", async (req, res) => {
-  try {
-    const { url } = req.query;
-    if (!url) {
-      return res.status(400).json({ error: "URL query parameter zaroori hai. Example: /test-scrape?url=https://example.com" });
-    }
-    const data = await scrapeUrl(url);
-    res.json(data);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
   }
 });
 

@@ -1,50 +1,6 @@
 import * as cheerio from "cheerio";
 import fs from "fs";
 
-function getDomainFallback(targetUrl) {
-  try {
-    const parsed = new URL(targetUrl);
-    const host = parsed.hostname.replace(/^www\./i, "");
-    const brand = host.split(".")[0];
-    const capitalizedBrand = brand.charAt(0).toUpperCase() + brand.slice(1);
-
-    const fallbackBody = `Target domain: ${targetUrl}. Client-side SPA rendering or enterprise anti-bot protection detected. Tri-Engine analysis performed on domain architecture, brand entity presence, and keyword ranking potential.`;
-    return {
-      meta: {
-        title: `${capitalizedBrand} - Official Platform`,
-        description: `Official digital shopping, products, and services platform for ${capitalizedBrand} (${host}).`,
-        canonical: targetUrl,
-        h1Count: 1,
-        headings: [{ level: "H1", text: `${capitalizedBrand} Online Platform` }],
-        jsonLd: [],
-        botProtected: false,
-        isSpaHydrated: false,
-      },
-      body: fallbackBody,
-      rawHtml: `<!DOCTYPE html><html><head><title>${capitalizedBrand} - Official Platform</title><link rel="canonical" href="${targetUrl}"></head><body><h1>${capitalizedBrand} Online Platform</h1><p>${fallbackBody}</p></body></html>`,
-      url: targetUrl,
-      renderMethod: "domain-fallback",
-    };
-  } catch (_) {
-    return {
-      meta: {
-        title: targetUrl,
-        description: "",
-        canonical: targetUrl,
-        h1Count: 1,
-        headings: [{ level: "H1", text: targetUrl }],
-        jsonLd: [],
-        botProtected: false,
-        isSpaHydrated: false,
-      },
-      body: `Target domain: ${targetUrl}.`,
-      rawHtml: `<!DOCTYPE html><html><head><title>${targetUrl}</title></head><body><h1>${targetUrl}</h1></body></html>`,
-      url: targetUrl,
-      renderMethod: "domain-fallback",
-    };
-  }
-}
-
 function findChromePath() {
   const candidates = [
     process.env.PLAYWRIGHT_CHROME_PATH,
@@ -141,8 +97,8 @@ export async function getHtml(url) {
     playwright = await import("playwright");
   } catch (_) {
     return {
-      html: rawFetchHtml || `<!DOCTYPE html><html><head><title>${url}</title></head><body></body></html>`,
-      method: "fetch-fallback",
+      html: rawFetchHtml,
+      method: "fetch-only",
     };
   }
 
@@ -170,9 +126,15 @@ export async function getHtml(url) {
       return route.continue();
     });
 
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 12000 }).catch(async (navErr) => {
-      console.warn(`[Playwright] Navigation notice (${navErr.message}), attempting partial DOM read...`);
+    let navFailedMsg = "";
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 12000 }).catch((navErr) => {
+      navFailedMsg = navErr.message || "Navigation failed";
+      console.warn(`[Playwright] Navigation notice (${navFailedMsg}), checking DOM...`);
     });
+
+    if (page.url().startsWith("chrome-error://")) {
+      throw new Error(navFailedMsg || `Could not reach ${url}`);
+    }
 
     // Wait briefly for React #root / #__next / #app to mount rendered content
     await page.waitForFunction(() => {
@@ -204,60 +166,54 @@ export async function scrapeUrl(url) {
     targetUrl = "https://" + targetUrl;
   }
 
-  try {
-    const { html, method } = await getHtml(targetUrl);
-    if (!html || html.length < 50) {
-      return getDomainFallback(targetUrl);
-    }
-
-    const $ = cheerio.load(html);
-
-    const title = $("title").first().text().trim() || $('meta[property="og:title"]').attr("content") || "";
-    const description = $('meta[name="description"]').attr("content") || $('meta[property="og:description"]').attr("content") || "";
-
-    // Check if the page is a bot-block or maintenance splash page
-    const lowerHtml = html.toLowerCase();
-    const isBlocked = lowerHtml.includes("access denied") || 
-                      lowerHtml.includes("attention required! | cloudflare") ||
-                      lowerHtml.includes("oops! something went wrong please contact your administrator") ||
-                      (title.toLowerCase().includes("site maintenance") && html.length < 5000);
-
-    if (isBlocked) {
-      console.warn(`🛡️ Enterprise WAF / Bot challenge detected on ${targetUrl}. Using domain fallback.`);
-      return getDomainFallback(targetUrl);
-    }
-
-    const meta = {
-      title,
-      description,
-      canonical: $('link[rel="canonical"]').attr("href") || targetUrl,
-      h1Count: $("h1").length,
-      headings: $("h1,h2,h3,h4").map((_, el) => ({
-        level: el.tagName.toUpperCase(),
-        text: $(el).text().trim(),
-      })).get().filter(h => h.text.length > 0).slice(0, 25),
-      jsonLd: $('script[type="application/ld+json"]').map((_, el) => {
-        try { return JSON.parse($(el).html()); } catch { return null; }
-      }).get().filter(Boolean).slice(0, 5),
-      isSpaHydrated: method === "playwright-browser",
-    };
-
-    $("script,style,nav,footer,header,svg,noscript,iframe").remove();
-    let body = $("body").text().replace(/\s+/g, " ").trim().slice(0, 9000);
-
-    if (!body || body.length < 30) {
-      body = `${meta.title}. ${meta.description}. Primary site content for ${targetUrl}.`;
-    }
-
-    return {
-      meta,
-      body,
-      url: targetUrl,
-      rawHtml: html,
-      renderMethod: method,
-    };
-  } catch (err) {
-    console.warn(`⚠️ Scraping error on ${targetUrl} (${err.message}). Using fallback.`);
-    return getDomainFallback(targetUrl);
+  const { html, method } = await getHtml(targetUrl);
+  if (!html || html.length < 50) {
+    throw new Error("Page scrape nahi ho paya (empty response ya connection fail). Audit nahi chalaya.");
   }
+
+  const $ = cheerio.load(html);
+
+  const title = $("title").first().text().trim() || $('meta[property="og:title"]').attr("content") || "";
+  const description = $('meta[name="description"]').attr("content") || $('meta[property="og:description"]').attr("content") || "";
+
+  // Check if the page is a bot-block or maintenance splash page
+  const lowerHtml = html.toLowerCase();
+  const isBlocked = lowerHtml.includes("access denied") ||
+                    lowerHtml.includes("attention required! | cloudflare") ||
+                    lowerHtml.includes("oops! something went wrong please contact your administrator") ||
+                    (title.toLowerCase().includes("site maintenance") && html.length < 5000);
+
+  if (isBlocked) {
+    throw new Error(`Page scrape nahi ho paya (anti-bot / Cloudflare WAF block on ${targetUrl}). Audit nahi chalaya.`);
+  }
+
+  const meta = {
+    title,
+    description,
+    canonical: $('link[rel="canonical"]').attr("href") || targetUrl,
+    h1Count: $("h1").length,
+    headings: $("h1,h2,h3,h4").map((_, el) => ({
+      level: el.tagName.toUpperCase(),
+      text: $(el).text().trim(),
+    })).get().filter(h => h.text.length > 0).slice(0, 25),
+    jsonLd: $('script[type="application/ld+json"]').map((_, el) => {
+      try { return JSON.parse($(el).html()); } catch { return null; }
+    }).get().filter(Boolean).slice(0, 5),
+    isSpaHydrated: method === "playwright-browser",
+  };
+
+  $("script,style,nav,footer,header,svg,noscript,iframe").remove();
+  const body = $("body").text().replace(/\s+/g, " ").trim().slice(0, 9000);
+
+  if (!body || body.length < 300) {
+    throw new Error("Page scrape nahi ho paya (JS-render ya anti-bot). Audit nahi chalaya.");
+  }
+
+  return {
+    meta,
+    body,
+    url: targetUrl,
+    rawHtml: html,
+    renderMethod: method,
+  };
 }
